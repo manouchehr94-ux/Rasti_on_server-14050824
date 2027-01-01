@@ -358,7 +358,12 @@ class DuplicateSectionTests(R4VerticalSliceTestCase):
         duplicate = StorefrontSection.objects.exclude(pk=section.pk).get(
             page=self.home_page, section_key="hero_banner",
         )
-        duplicate_slide = HeroSlide.objects.get(section=duplicate)
+        from apps.storefront_builder.services import live_hero_service
+        duplicate_set = live_hero_service.get_content_set(self.store, duplicate)
+        self.assertIsNotNone(duplicate_set)
+        self.assertNotEqual(duplicate.stable_id, section.stable_id)
+        duplicate_slide = HeroSlide.objects.get(store=self.store, content_set=duplicate_set)
+        self.assertIsNone(duplicate_slide.section_id)
         self.assertEqual(duplicate_slide.desktop_asset_id, asset.pk)
         self.assertNotEqual(duplicate_slide.pk, HeroSlide.objects.get(section=section).pk)
         self.assertEqual(MediaAsset.objects.filter(store=self.store).count(), 1)

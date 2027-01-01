@@ -27,6 +27,7 @@ def _navigation(context):
         flags=flags,
         url_name=getattr(match, "url_name", "") or "",
         get=getattr(request, "GET", None),
+        media_kind=(getattr(match, "kwargs", {}) or {}).get("kind", ""),
         active_page=flat.get("active_page") or "",
         counts={
             "nav_pending_order_count": flat.get("nav_pending_order_count"),

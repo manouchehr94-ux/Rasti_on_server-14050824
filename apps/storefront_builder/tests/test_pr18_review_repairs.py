@@ -22,6 +22,7 @@ from apps.content.models import HeroSlide, MediaAsset, PromotionalBanner, StoryR
 from apps.storefront_builder import media_views
 from apps.storefront_builder.models import StorefrontSection
 from apps.storefront_builder.services import layout_service as svc
+from apps.storefront_builder.services import live_hero_service as lhs
 from apps.storefront_builder.services import media_defaults_service as mds
 from apps.storefront_builder.templatetags.storefront_builder_extras import media_default_state
 
@@ -169,28 +170,33 @@ class RemoveAssetBackedMobileImageTests(_Base):
         self.assertIsNone(banner.mobile_asset_id)
         self.assertTrue(banner.desktop_asset_id)
 
-    def test_removal_changes_the_draft_fingerprint(self):
+    def test_live_removal_does_not_dirty_draft_fingerprint(self):
         slide = self.asset_only_hero()
         before = self.draft.compute_fingerprint()
         self.post_edit(slide, {"remove_mobile": "on"})
-        self.assertNotEqual(self.draft.compute_fingerprint(), before)
+        self.assertEqual(self.draft.compute_fingerprint(), before)
+        rows = list(lhs.list_managed_hero_slides(self.store, self.hero_section))
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0].mobile_asset_id)
+        self.assertEqual(rows[0].desktop_asset_id, slide.desktop_asset_id)
 
-    def test_publish_clones_the_removal_and_keeps_the_untouched_slide_intact(self):
+    def test_publish_preserves_live_removal_and_keeps_the_untouched_slide_intact(self):
         edited = self.asset_only_hero("ویرایش‌شده")
         untouched = self.asset_only_hero("دست‌نخورده")
         keep_mobile = untouched.mobile_asset_id
         self.post_edit(edited, {"remove_mobile": "on"})
         published = svc.publish(self.store)
         section = StorefrontSection.objects.get(page__version=published, stable_id=self.hero_section.stable_id)
-        rows = {r.title: r for r in HeroSlide.objects.filter(section=section)}
+        rows = {r.title: r for r in lhs.list_managed_hero_slides(self.store, section)}
         self.assertEqual(set(rows), {"ویرایش‌شده", "دست‌نخورده"})
         self.assertIsNone(rows["ویرایش‌شده"].mobile_asset_id)
         self.assertEqual(rows["ویرایش‌شده"].desktop_asset_id, edited.desktop_asset_id)
         self.assertEqual(rows["دست‌نخورده"].mobile_asset_id, keep_mobile)
-        # ...and the NEXT draft (cloned from the published version) agrees
+        # Both published and next draft resolve the same stable live content set.
         draft = svc.get_or_create_draft(self.store)
         next_section = StorefrontSection.objects.get(page__version=draft, stable_id=self.hero_section.stable_id)
-        next_rows = {r.title: r for r in HeroSlide.objects.filter(section=next_section)}
+        next_rows = {r.title: r for r in lhs.list_managed_hero_slides(self.store, next_section)}
+        self.assertEqual({k:r.pk for k,r in rows.items()}, {k:r.pk for k,r in next_rows.items()})
         self.assertIsNone(next_rows["ویرایش‌شده"].mobile_asset_id)
         self.assertEqual(next_rows["دست‌نخورده"].mobile_asset_id, keep_mobile)
 

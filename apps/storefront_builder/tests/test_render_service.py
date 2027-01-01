@@ -1133,7 +1133,12 @@ class QuickLinksRenderTests(TestCase):
         store = _akhlaghi()
         other_store = Store.objects.exclude(pk=store.pk).first()
         if other_store is None:
-            self.skipTest("no second store fixture available")
+            other_store = Store.objects.create(
+                name="فروشگاه دوم تست",
+                slug="ql-other-store-test",
+                admin_subdomain="ql-other-store-test",
+                status=Store.Status.ACTIVE,
+            )
         other_menu = Menu.objects.create(store=other_store, title="منوی فروشگاه دیگر", location=Menu.Location.HEADER, is_active=True)
         draft = svc.get_or_create_draft(store)
         StorefrontSection.objects.create(

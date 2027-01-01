@@ -344,7 +344,7 @@
               <button type="button" class="variant-image-box" title="مدیریتِ تصویرِ این تنوع"
                       hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML"
                       @click="modalOpen = true">
-                {% if variant.display_image %}<img src="{{ variant.display_image.thumbnail.url|default:variant.display_image.image.url }}" alt="">{% else %}<img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt="">{% endif %}
+                {% if variant.display_image %}<img src="{{ variant.display_image.display_thumbnail_url }}" alt="">{% else %}<img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt="">{% endif %}
               </button>
             </td>
             {% for axis in axes %}
@@ -487,7 +487,7 @@
             <button type="button" class="variant-image-box" title="مدیریتِ تصویرِ این تنوع"
                     hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML"
                     @click="modalOpen = true">
-              {% if variant.display_image %}<img src="{{ variant.display_image.thumbnail.url|default:variant.display_image.image.url }}" alt="">{% else %}<img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt="">{% endif %}
+              {% if variant.display_image %}<img src="{{ variant.display_image.display_thumbnail_url }}" alt="">{% else %}<img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt="">{% endif %}
             </button>
             <div>
               <b>{% for ov in variant.option_values.all %}{{ ov.option_value.label }}{% if not forloop.last %} / {% endif %}{% endfor %}</b>

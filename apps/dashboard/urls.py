@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import path, register_converter
 
 from apps.storefront_builder import master_factory
 from apps.storefront_builder import media_views as storefront_builder_media_views
@@ -8,6 +8,19 @@ from apps.storefront_builder import views as storefront_builder_views
 
 from apps.notifications.inbox_views import VIEWS_DASH, url_patterns as _inbox_patterns
 from . import card_transfer_views, cod_views, platform_checkout_views, engagement_views, journal_views, notification_admin_views, payment_reconciliation_views, views, views_domain
+
+
+class _NonHeroMediaKindConverter:
+    regex = r"(?:banners|story-items)"
+
+    def to_python(self, value):
+        return value
+
+    def to_url(self, value):
+        return value
+
+
+register_converter(_NonHeroMediaKindConverter, "non_hero_media_kind")
 
 app_name = "dashboard"
 
@@ -443,6 +456,22 @@ urlpatterns = [
     path("storefront-builder/sections/<int:pk>/media/<str:kind>/<int:item_pk>/toggle/", storefront_builder_media_views.storefront_section_media_toggle, name="storefront-builder-section-media-toggle"),
     path("storefront-builder/sections/<int:pk>/media/<str:kind>/<int:item_pk>/move/", storefront_builder_media_views.storefront_section_media_move, name="storefront-builder-section-media-move"),
     path("storefront-builder/sections/<int:pk>/media/<str:kind>/reorder/", storefront_builder_media_views.storefront_section_media_reorder, name="storefront-builder-section-media-reorder"),
+    path("storefront-builder/sections/<int:pk>/media/<str:kind>/legacy-draft-action/", storefront_builder_media_views.storefront_section_media_legacy_draft_action, name="storefront-builder-section-media-legacy-draft-action"),
+    # Direct Store Media Hub & Canonical Stable-ID Section Media Routes (RM-QA-003, RM-QA-008, R01)
+    path("storefront-builder/media/", storefront_builder_media_views.storefront_media_hub, name="storefront-builder-media-hub"),
+    path("storefront-builder/sliders/", storefront_builder_media_views.storefront_sliders_hub, name="storefront-builder-sliders"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/", storefront_builder_media_views.storefront_section_media_list, name="storefront-builder-section-media-list-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/add/", storefront_builder_media_views.storefront_section_media_form, name="storefront-builder-section-media-add-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/<int:item_pk>/edit/", storefront_builder_media_views.storefront_section_media_form, name="storefront-builder-section-media-edit-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/<int:item_pk>/delete/", storefront_builder_media_views.storefront_section_media_delete, name="storefront-builder-section-media-delete-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/adopt-defaults/", storefront_builder_media_views.storefront_section_media_adopt_defaults, name="storefront-builder-section-media-adopt-defaults-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/<int:item_pk>/toggle/", storefront_builder_media_views.storefront_section_media_toggle, name="storefront-builder-section-media-toggle-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/<int:item_pk>/move/", storefront_builder_media_views.storefront_section_media_move, name="storefront-builder-section-media-move-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/reorder/", storefront_builder_media_views.storefront_section_media_reorder, name="storefront-builder-section-media-reorder-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/legacy-draft-action/", storefront_builder_media_views.storefront_section_media_legacy_draft_action, name="storefront-builder-section-media-legacy-draft-action-stable"),
+    path("storefront-builder/sections/<int:pk>/media/<str:kind>/start-edit/", storefront_builder_media_views.storefront_section_media_start_edit, name="storefront-builder-section-media-start-edit"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<str:kind>/start-edit/", storefront_builder_media_views.storefront_section_media_start_edit, name="storefront-builder-section-media-start-edit-stable"),
+    path("storefront-builder/sections/u/<uuid:stable_id>/media/<non_hero_media_kind:kind>/publish-live/", storefront_builder_media_views.storefront_section_media_publish_live, name="storefront-builder-section-media-publish-live"),
 
     path("homepage/hero/", views.hero_list, name="hero-list"),
     path("homepage/hero/add/", views.hero_form, name="hero-add"),

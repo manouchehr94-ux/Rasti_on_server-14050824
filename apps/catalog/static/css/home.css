@@ -1026,3 +1026,14 @@ html[data-sfb-density="compact"][data-sfb-type-scale="normal"] .rcontainer .sec-
   .promo-grid--atelier-wide .promo-card{min-height:205px}
   .product-section:has(.pcard.style-minimal){margin:25px 0}
 }
+
+/* ===== RS-HERO-001: clickable hero slide media anchor ===== */
+.hero-media-link{display:block;width:100%;height:100%;color:inherit;text-decoration:none;cursor:pointer}
+.hero-media-link img{-webkit-user-drag:none}
+.hero-media-link:focus-visible{outline:2px solid var(--brand-primary,#2563eb);outline-offset:-2px}
+.hero-text{pointer-events:none}
+.hero-text a,.hero-text button{pointer-events:auto}
+.hero-duo-caption{pointer-events:none}
+.hero-duo-caption a,.hero-duo-caption button{pointer-events:auto}
+.hero-luxury-media>.hero-media-link{position:absolute;inset:0;z-index:1}
+.hero-split-media>.hero-media-link,.hero-atelier-arch>.hero-media-link{display:block;width:100%;height:100%}

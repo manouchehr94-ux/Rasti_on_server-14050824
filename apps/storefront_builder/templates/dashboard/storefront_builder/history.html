@@ -38,7 +38,7 @@
     </tbody>
   </table></div>
 </div>
-<a href="{% url 'dashboard:storefront-builder-editor' %}" class="btn" style="margin-top:14px;display:inline-block">بازگشت به ادیتور</a>
+<a href="{% if can_use_r4_v4_studio %}{% url 'dashboard:storefront-builder-r4-v4' %}{% else %}{% url 'dashboard:storefront-builder-editor' %}{% endif %}" class="btn" style="margin-top:14px;display:inline-block">بازگشت به استودیو طراحی</a>
 <script>
 document.querySelectorAll('[data-r4-restore-button]').forEach(function (btn) {
   btn.addEventListener('click', function () {
@@ -63,7 +63,7 @@ document.querySelectorAll('[data-r4-restore-button]').forEach(function (btn) {
         alert('بازگردانی ناموفق بود');
         return;
       }
-      window.location.href = "{% url 'dashboard:storefront-builder-editor' %}";
+      window.location.href = "{% if can_use_r4_v4_studio %}{% url 'dashboard:storefront-builder-r4-v4' %}{% else %}{% url 'dashboard:storefront-builder-editor' %}{% endif %}";
     });
   });
 });

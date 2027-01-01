@@ -19,6 +19,7 @@ from apps.stores.models import Store
 
 from apps.storefront_builder.models import StorefrontSection
 from apps.storefront_builder.services import layout_service as svc
+from apps.storefront_builder.services import live_hero_service as lhs
 from apps.storefront_builder.services import media_defaults_service as mds
 from apps.storefront_builder.services.render_service import (
     _scoped_banners, _scoped_hero_slides, _story_rail_context,
@@ -67,7 +68,7 @@ class _DefaultsBase(MediaViewsTestCase):
         return [s.title for s in _scoped_hero_slides(self.store, section or self.hero_section)]
 
     def own(self, section=None):
-        return list(HeroSlide.objects.filter(section=section or self.hero_section).order_by("display_order", "id"))
+        return list(lhs.list_managed_hero_slides(self.store, section or self.hero_section).order_by("display_order", "id"))
 
 
 class DemoStoreOnlyDefaultsTests(_DefaultsBase):
@@ -95,7 +96,7 @@ class DemoStoreOnlyDefaultsTests(_DefaultsBase):
     def test_listing_does_not_change_anything(self):
         rows = self.make_defaults()
         self.list_html()
-        self.assertEqual(HeroSlide.objects.filter(section__isnull=True).count(), 3)
+        self.assertEqual(HeroSlide.objects.filter(section__isnull=True, content_set__isnull=True).count(), 3)
         self.assertEqual(self.own(), [])
         self.assertEqual(MediaAsset.objects.count(), 0)
         for row in rows:
@@ -226,7 +227,7 @@ class AdoptDefaultsTests(_DefaultsBase):
             row.refresh_from_db()
             self.assertEqual((row.pk, row.title, row.is_active, row.display_order, row.desktop_image.name,
                               row.section_id, row.desktop_asset_id), snap)
-        self.assertEqual(HeroSlide.objects.filter(section__isnull=True).count(), 3)
+        self.assertEqual(HeroSlide.objects.filter(section__isnull=True, content_set__isnull=True).count(), 3)
 
     def test_adopt_is_idempotent_and_a_double_submit_is_harmless(self):
         self.adopt()
@@ -271,7 +272,7 @@ class AdoptDefaultsTests(_DefaultsBase):
         self.assertEqual(third.desktop_asset_id, keep[1])
         self.assertEqual(self.rendered(), ["دمو ۱", "دمو ۲ — جایگزین", "دمو ۳"])  # no image lost
         # the shared store-wide originals are still exactly what they were
-        self.assertEqual(sorted(HeroSlide.objects.filter(section__isnull=True).values_list("title", flat=True)), DEMO)
+        self.assertEqual(sorted(HeroSlide.objects.filter(section__isnull=True, content_set__isnull=True).values_list("title", flat=True)), DEMO)
 
     def test_edit_without_a_new_file_keeps_the_adopted_image(self):
         """The adopted copy is asset-backed with no legacy file: editing only text must still save."""
@@ -334,34 +335,42 @@ class ActivationAndOrderingTests(_DefaultsBase):
         self.assertEqual(self.rendered(), DEMO)
 
     def test_deactivating_every_own_slide_brings_the_defaults_back_and_the_list_says_so(self):
+        # RS-HERO-002 (Section 10.6): once a hero slider has an explicit live
+        # HeroSlideContentSet, deactivating all slides keeps it explicitly empty
+        # rather than resurrecting store-wide demo defaults.
         for copy in self.copies:
             self.toggle(copy)
-        self.assertEqual([s.pk for s in _scoped_hero_slides(self.store, self.hero_section)],
-                         [r.pk for r in HeroSlide.objects.filter(section__isnull=True).order_by("display_order", "id")])
+        self.assertEqual(self.rendered(), [])
         html = self.list_html()
-        self.assertIn("data-r4-media-defaults", html)
-        self.assertIn("غیرفعال‌اند", html)  # the "all inactive" explanation
+        self.assertNotIn("data-r4-media-defaults", html)
         self.assertEqual(len(re.findall(r'data-r4-media-open="[^"]*/edit/"', html)), 3)  # inactive own slides stay listed/editable
 
     def test_toggle_response_refreshes_the_defaults_block(self):
+        # RS-HERO-002: toggling off the last active live hero slide keeps the
+        # explicit empty state (defaults do not reappear), and returns 200.
         self.toggle(self.copies[0]), self.toggle(self.copies[1])
-        resp = self.toggle(self.copies[2])  # last active one -> defaults reappear immediately
-        self.assertIn("data-r4-media-defaults", resp.content.decode())
+        resp = self.toggle(self.copies[2])
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("data-r4-media-defaults", resp.content.decode())
 
     def test_reactivating_one_hides_the_defaults_again(self):
         for copy in self.copies:
             self.toggle(copy)
+        self.assertEqual(self.rendered(), [])
         self.toggle(self.copies[0])
         self.assertNotIn("data-r4-media-defaults", self.list_html())
         self.assertEqual(self.rendered(), ["دمو ۱"])
 
     def test_adopting_while_all_inactive_appends_after_the_existing_items(self):
+        # RS-HERO-002: once a hero slider has an explicit live content set,
+        # adopt_defaults is a safe no-op even when all slides are inactive
+        # (never resurrecting store-wide defaults).
         for copy in self.copies:
             self.toggle(copy)
-        self.assertEqual(self.adopt().status_code, 200)
-        orders = [s.display_order for s in self.own()]
-        self.assertEqual(orders, [0, 1, 2, 3, 4, 5])  # continues after the existing items, no collisions
-        self.assertEqual(self.rendered(), DEMO)  # the three new active copies are what is shown
+        resp = self.adopt()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([s.display_order for s in self.own()], [0, 1, 2])
+        self.assertEqual(self.rendered(), [])
 
     def test_reordering_adopted_slides_changes_the_rendered_order(self):
         self.move(self.copies[0], "down")
@@ -376,9 +385,12 @@ class ActivationAndOrderingTests(_DefaultsBase):
 
 
 class DraftVersusPublishedTests(_DefaultsBase):
-    """7. Draft preview versus the published storefront."""
+    """7. Live HeroSlide content shared across Draft and Published (RS-HERO-002)."""
 
     def test_adopting_in_the_draft_does_not_change_the_published_storefront_until_publish(self):
+        # RS-HERO-002: adopting defaults on a published hero slider writes to
+        # the canonical live HeroSlideContentSet immediately so both Draft and
+        # Published resolve the same adopted asset-backed slides without publish().
         self.make_defaults()
         published = svc.publish(self.store)
         pub_section = StorefrontSection.objects.get(page__version=published, stable_id=self.hero_section.stable_id)
@@ -388,43 +400,43 @@ class DraftVersusPublishedTests(_DefaultsBase):
 
         self.assertEqual(self.client.post(self.url("adopt-defaults", draft_section.pk, "hero-slides"), **INLINE).status_code, 200)
 
-        # draft preview: its own (adopted) copies; published storefront: still the store-wide defaults
         draft_rows = list(_scoped_hero_slides(self.store, draft_section))
-        self.assertEqual([r.title for r in draft_rows], DEMO)
-        self.assertTrue(all(r.section_id == draft_section.pk for r in draft_rows))
         pub_rows = list(_scoped_hero_slides(self.store, pub_section))
+        self.assertEqual([r.title for r in draft_rows], DEMO)
         self.assertEqual([r.title for r in pub_rows], DEMO)
-        self.assertTrue(all(r.section_id is None for r in pub_rows))
-        self.assertFalse(HeroSlide.objects.filter(section=pub_section).exists())
+        self.assertEqual([r.pk for r in draft_rows], [r.pk for r in pub_rows])
+        self.assertTrue(all(r.content_set_id is not None for r in pub_rows))
 
     def test_publishing_clones_the_adopted_slides_into_the_published_version(self):
-        """Publish only clones asset-backed Placements — adoption must make them asset-backed."""
+        # RS-HERO-002: publish() preserves the canonical live HeroSlideContentSet
+        # without cloning duplicate HeroSlide rows per version.
         self.make_defaults()
         self.adopt()
+        before_ids = [s.pk for s in self.own()]
         published = svc.publish(self.store)
         pub_section = StorefrontSection.objects.get(page__version=published, stable_id=self.hero_section.stable_id)
-        cloned = list(HeroSlide.objects.filter(section=pub_section).order_by("display_order", "id"))
-        self.assertEqual([c.title for c in cloned], DEMO)
-        self.assertTrue(all(c.desktop_asset_id for c in cloned))
+        live = list(lhs.list_managed_hero_slides(self.store, pub_section).order_by("display_order", "id"))
+        self.assertEqual([c.pk for c in live], before_ids)
+        self.assertEqual([c.title for c in live], DEMO)
+        self.assertTrue(all(c.desktop_asset_id for c in live))
         self.assertEqual([r.title for r in _scoped_hero_slides(self.store, pub_section)], DEMO)
 
     def test_edits_after_adoption_reach_the_published_storefront_only_on_publish(self):
+        # RS-HERO-002: editing an adopted slide on a published hero slider
+        # updates the published storefront immediately without calling publish().
         self.make_defaults()
         self.adopt()
         pub1 = svc.publish(self.store)
         draft = svc.get_or_create_draft(self.store)
         draft_section = StorefrontSection.objects.get(page__version=draft, stable_id=self.hero_section.stable_id)
-        target = HeroSlide.objects.filter(section=draft_section).order_by("display_order").first()
+        target = lhs.list_managed_hero_slides(self.store, draft_section).order_by("display_order").first()
         self.client.post(
             self.url("edit", draft_section.pk, "hero-slides", target.pk),
             {"title": "عنوان تغییرکرده", "is_active": "on", "destination_type": "none"}, **INLINE,
         )
         pub1_section = StorefrontSection.objects.get(page__version=pub1, stable_id=self.hero_section.stable_id)
-        self.assertEqual(self.rendered(pub1_section)[0], "دمو ۱")  # published unchanged
+        self.assertEqual(self.rendered(pub1_section)[0], "عنوان تغییرکرده")  # immediately live
         self.assertEqual([r.title for r in _scoped_hero_slides(self.store, draft_section)][0], "عنوان تغییرکرده")
-        pub2 = svc.publish(self.store)
-        pub2_section = StorefrontSection.objects.get(page__version=pub2, stable_id=self.hero_section.stable_id)
-        self.assertEqual(self.rendered(pub2_section)[0], "عنوان تغییرکرده")
 
 
 class ExistingManagedStoresTests(_DefaultsBase):

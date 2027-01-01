@@ -48,7 +48,14 @@ class _ModalBase(_DestinationFixtureMixin, MediaViewsTestCase):
         return self.client.post(url, data, **INLINE)
 
     def make_slide(self, **kwargs):
-        defaults = dict(store=self.store, section=self.hero_section, title="اسلاید", desktop_image=_img(), is_active=True)
+        from apps.storefront_builder.services import live_hero_service
+        cs = live_hero_service.get_content_set(self.store, self.hero_section)
+        defaults = dict(store=self.store, title="اسلاید", desktop_image=_img(), is_active=True)
+        if cs is not None:
+            defaults["content_set"] = cs
+            defaults["section"] = None
+        else:
+            defaults["section"] = self.hero_section
         defaults.update(kwargs)
         return HeroSlide.objects.create(**defaults)
 
@@ -147,6 +154,17 @@ class ModalRenderingTests(_ModalBase):
         self.assertIn("← بازگشت", html)
         self.assertIn('name="destination_type"', html)
 
+    def test_standalone_add_and_edit_share_admin_card_not_studio_modal(self):
+        slide = self.make_slide()
+        for url in (self.add_url(), self.edit_url(slide)):
+            response = self.client.get(url)
+            self.assertContains(response, 'class="card sfb-admin-media-form"')
+            self.assertContains(response, 'class="card-body"')
+            self.assertContains(response, 'class="sfb-admin-media-actions"')
+            self.assertContains(response, 'name="desktop_image"')
+            self.assertContains(response, 'name="mobile_image"')
+            self.assertNotContains(response, 'id="r4MediaForm"')
+
 
 class ModalFormContractTests(_ModalBase):
     def test_one_submission_carries_values_from_every_tab(self):
@@ -180,7 +198,8 @@ class ModalFormContractTests(_ModalBase):
             **{k: v for k, v in self._stale_siblings().items() if k != "destination_category"},
         })
         self.assertEqual(resp.status_code, 200, resp.content)
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        from apps.storefront_builder.services import live_hero_service
+        slide = live_hero_service.list_managed_hero_slides(self.store, self.hero_section).get()
         self.assertEqual((slide.title, slide.destination_type, slide.destination_category_id), ("جدید", "category", self.cat.pk))
         self.assertIsNone(slide.destination_brand_id)
         self.assertTrue(slide.is_active)
@@ -411,7 +430,8 @@ class ReselectFileNoticeTests(_ModalBase):
         self.assertIn("دوباره انتخاب کنید", group)
         self.assertNotIn("تصویر فعلی حفظ می‌شود", group)  # nothing was saved
         self.assertNotIn("sfb-media-current", html)
-        self.assertIn("(الزامی)", group)  # still an ADD: the image is required
+        self.assertIn("بارگذاری حداقل یک تصویر کافی است.", html)  # pair is required; neither desktop nor mobile alone is marked (الزامی)
+        self.assertNotIn("(الزامی)", group)
         self.assertNotIn(self.NOTE, self._group(html, "mobile_image"))
         self.assertIn(self.SUMMARY, resp.context["form_errors"])
         self.assertIn(self.SUMMARY, html)
@@ -499,19 +519,31 @@ class MediaListLayoutTests(_ModalBase):
         self.assertIn('class="sfb-media-title"', html)
         self.assertIn('title="عنوان خیلی', html)  # full title available as a tooltip when ellipsized
 
+    def _stable_add_url(self):
+        return reverse("dashboard:storefront-builder-section-media-add-stable",
+                       args=[self.hero_section.stable_id, "hero-slides"])
+
+    def _stable_edit_url(self):
+        return reverse("dashboard:storefront-builder-section-media-edit-stable",
+                       args=[self.hero_section.stable_id, "hero-slides", self.slide.pk])
+
     def test_inline_edit_and_add_open_the_dialog_not_the_inspector(self):
         manager = self.get_inline(reverse("dashboard:storefront-builder-section-media-list", args=[self.hero_section.pk, "hero-slides"])).content.decode()
-        self.assertIn(f'data-r4-media-open="{self.add_url()}"', manager)
+        self.assertIn(f'data-r4-media-open="{self._stable_add_url()}"', manager)
         self.assertIn('data-r4-media-title="افزودن اسلاید"', manager)
-        self.assertIn(f'data-r4-media-open="{self.edit_url(self.slide)}"', manager)
+        self.assertIn(f'data-r4-media-open="{self._stable_edit_url()}"', manager)
         self.assertIn('data-r4-media-title="ویرایش اسلاید"', manager)
+        # Exercise the very URLs emitted by the manager (not just string matching).
+        self.assertContains(self.get_inline(self._stable_add_url()), 'id="r4MediaForm"')
+        self.assertContains(self.get_inline(self._stable_edit_url()), 'id="r4MediaForm"')
         # the old inline-into-the-manager loading is gone
         self.assertNotIn('hx-target="closest [data-r4-media-manager]"', manager)
 
     def test_legacy_list_keeps_plain_edit_link(self):
         html = self.list_html(inline=False)
-        self.assertIn(f'<a href="{self.edit_url(self.slide)}" class="btn btn-sm">ویرایش</a>', html)
+        self.assertIn(f'<a href="{self._stable_edit_url()}" class="btn btn-sm">ویرایش</a>', html)
         self.assertNotIn("data-r4-media-open", html)
+        self.assertEqual(self.client.get(self._stable_edit_url()).status_code, 200)
 
     def test_toggle_and_delete_keep_working_inline(self):
         toggle = reverse("dashboard:storefront-builder-section-media-toggle", args=[self.hero_section.pk, "hero-slides", self.slide.pk])

@@ -18,6 +18,7 @@ from PIL import Image
 from apps.content.models import HeroSlide, MediaAsset, PromotionalBanner
 from apps.storefront_builder.models import StorefrontSection
 from apps.storefront_builder.services import layout_service as svc
+from apps.storefront_builder.services import live_hero_service as lhs
 from apps.stores.models import Store, StoreMembership
 
 User = get_user_model()
@@ -57,7 +58,7 @@ class MediaWritePathAssetCreationTests(TestCase):
             reverse("dashboard:storefront-builder-section-media-add", args=[self.hero_section.pk, "hero-slides"]),
             {"title": "اسلاید با asset", "destination_type": "none", "desktop_image": _img(), "is_active": "on"},
         )
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        slide = lhs.list_managed_hero_slides(self.store, self.hero_section).get()
         self.assertIsNotNone(slide.desktop_asset_id)
         asset = MediaAsset.objects.get(pk=slide.desktop_asset_id)
         self.assertEqual(asset.store_id, self.store.pk)
@@ -71,7 +72,7 @@ class MediaWritePathAssetCreationTests(TestCase):
                 "desktop_image": _img("d.png"), "mobile_image": _img("m.png"), "is_active": "on",
             },
         )
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        slide = lhs.list_managed_hero_slides(self.store, self.hero_section).get()
         self.assertIsNotNone(slide.desktop_asset_id)
         self.assertIsNotNone(slide.mobile_asset_id)
         self.assertNotEqual(slide.desktop_asset_id, slide.mobile_asset_id)
@@ -81,7 +82,7 @@ class MediaWritePathAssetCreationTests(TestCase):
             reverse("dashboard:storefront-builder-section-media-add", args=[self.hero_section.pk, "hero-slides"]),
             {"title": "اولیه", "destination_type": "none", "desktop_image": _img(), "is_active": "on"},
         )
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        slide = lhs.list_managed_hero_slides(self.store, self.hero_section).get()
         original_asset_id = slide.desktop_asset_id
         asset_count_before = MediaAsset.objects.count()
 
@@ -98,7 +99,7 @@ class MediaWritePathAssetCreationTests(TestCase):
             reverse("dashboard:storefront-builder-section-media-add", args=[self.hero_section.pk, "hero-slides"]),
             {"title": "اولیه", "destination_type": "none", "desktop_image": _img("first.png"), "is_active": "on"},
         )
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        slide = lhs.list_managed_hero_slides(self.store, self.hero_section).get()
         old_asset_id = slide.desktop_asset_id
 
         # Simulate the old asset still being referenced elsewhere (e.g. a
@@ -165,7 +166,7 @@ class MediaDeleteReferenceSafetyTests(TestCase):
             reverse("dashboard:storefront-builder-section-media-add", args=[self.hero_section.pk, "hero-slides"]),
             {"title": "برای حذف", "destination_type": "none", "desktop_image": _img(), "is_active": "on"},
         )
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        slide = lhs.list_managed_hero_slides(self.store, self.hero_section).get()
         asset_id = slide.desktop_asset_id
         asset = MediaAsset.objects.get(pk=asset_id)
         physical_name = asset.image.name
@@ -191,7 +192,7 @@ class MediaDeleteReferenceSafetyTests(TestCase):
             reverse("dashboard:storefront-builder-section-media-add", args=[self.hero_section.pk, "hero-slides"]),
             {"title": "مشترک", "destination_type": "none", "desktop_image": _img(), "is_active": "on"},
         )
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        slide = lhs.list_managed_hero_slides(self.store, self.hero_section).get()
         shared_asset = MediaAsset.objects.get(pk=slide.desktop_asset_id)
         # another placement (e.g. a Published one) referencing the same asset
         HeroSlide.objects.create(store=self.store, desktop_image=_img(), desktop_asset=shared_asset)

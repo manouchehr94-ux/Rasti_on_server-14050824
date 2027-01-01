@@ -29,18 +29,15 @@ banners without introducing a preset-specific template.
        @mouseenter="if (_timer) { clearInterval(_timer); _timer = null }"
        @mouseleave="if (autoplay && !_timer) { _timer = setInterval(() => next(), interval) }">
     {% for s in hero_slides %}
-    <article class="hero-slide" :class="{ 'is-active': slide === {{ forloop.counter0 }} }" x-show="transition === 'cut' ? slide === {{ forloop.counter0 }} : true" x-cloak{% if is_builder_preview %} data-admin-edit-kind="media" data-admin-edit-id="{{ s.pk }}" data-admin-edit-title="{{ s.title|default:'اسلاید'|escape }}" data-admin-media-kind="hero-slides"{% endif %}>
-      <picture class="hero-media">
-        {% if s.mobile_image_url %}<source media="(max-width:680px)" srcset="{{ s.mobile_image_url }}">{% endif %}
-        {% if s.desktop_image_url %}<img src="{{ s.desktop_image_url }}" data-img-role="hero" alt="{{ s.title|default:'اسلاید' }}" loading="{% if forloop.first %}eager{% else %}lazy{% endif %}">{% endif %}
-      </picture>
-      {% if s.title or s.subtitle or s.show_button %}
+    {% resolve_destination s as dest %}
+    <article class="hero-slide" :class="{ 'is-active': slide === {{ forloop.counter0 }} }" :aria-hidden="(transition !== 'cut' && slide !== {{ forloop.counter0 }}) ? 'true' : null" :inert="transition !== 'cut' && slide !== {{ forloop.counter0 }}" x-show="transition === 'cut' ? slide === {{ forloop.counter0 }} : true" x-cloak{% if is_builder_preview %} data-admin-edit-kind="media" data-admin-edit-id="{{ s.pk }}" data-admin-edit-title="{{ s.title|default:'اسلاید'|escape }}" data-admin-media-kind="hero-slides"{% endif %}>
+      {% include "storefront_builder/partials/hero_slide_media.html" with slide=s dest=dest picture_class="hero-media" img_alt=s.title|default:"اسلاید" loading=forloop.first|yesno:"eager,lazy" use_transition_tabindex=True slide_index=forloop.counter0 %}
+      {% if s.title or s.subtitle or s.show_button and s.button_label %}
       <div class="hero-text">
         {% if s.title %}<h1>{{ s.title }}</h1>{% endif %}
         {% if s.subtitle %}<p>{{ s.subtitle }}</p>{% endif %}
-        {% if s.show_button and s.button_label %}
-        {% resolve_destination s as dest %}
-        {% if dest.url %}<a class="hero-cta" href="{{ dest.url }}" {% if dest.open_new_tab %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ s.button_label }}</a>{% endif %}
+        {% if s.show_button and s.button_label and dest.url %}
+        <a class="hero-cta" href="{{ dest.url }}"{% if dest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %} :tabindex="(transition !== 'cut' && slide !== {{ forloop.counter0 }}) ? -1 : null">{{ s.button_label }}</a>
         {% endif %}
       </div>
       {% endif %}
@@ -55,29 +52,30 @@ banners without introducing a preset-specific template.
     {% endif %}
 
     {% if slider_settings.show_dots is not False %}
-    <div class="hero-tabs" aria-label="اسلایدها">
+    <div class="hero-tabs" role="tablist" aria-label="ناوبری اسلایدها">
       {% for s in hero_slides %}
-      <button type="button" @click="slide = {{ forloop.counter0 }}" :class="{ 'active': slide === {{ forloop.counter0 }} }">{{ s.title|default:"مشاهده" }}</button>
+      {% if s.title %}
+      <button type="button" role="tab" @click="slide = {{ forloop.counter0 }}" :class="{ 'active': slide === {{ forloop.counter0 }} }" :aria-selected="slide === {{ forloop.counter0 }}">{{ s.title }}</button>
+      {% else %}
+      <button type="button" role="tab" class="hero-dot" @click="slide = {{ forloop.counter0 }}" :class="{ 'active': slide === {{ forloop.counter0 }} }" :aria-selected="slide === {{ forloop.counter0 }}" aria-label="اسلاید {{ forloop.counter }}"></button>
+      {% endif %}
       {% endfor %}
     </div>
     {% endif %}
   </div>
   {% else %}
   {% with slide=hero_slides.0 %}
+  {% resolve_destination slide as dest %}
   <div class="hero-inner" data-sfb-section-surface data-text-position="{{ slider_settings.text_position|default:'end' }}"
        {% if effective_section_typography %}style="--sfb-hero-heading-size:{{ effective_section_typography.heading }}px;--sfb-hero-body-size:{{ effective_section_typography.body }}px;--sfb-hero-font:'{{ effective_section_appearance.font }}';"{% endif %}>
     <article class="hero-slide single"{% if is_builder_preview %} data-admin-edit-kind="media" data-admin-edit-id="{{ slide.pk }}" data-admin-edit-title="{{ slide.title|default:'اسلاید'|escape }}" data-admin-media-kind="hero-slides"{% endif %}>
-      <picture class="hero-media">
-        {% if slide.mobile_image_url %}<source media="(max-width:680px)" srcset="{{ slide.mobile_image_url }}">{% endif %}
-        {% if slide.desktop_image_url %}<img src="{{ slide.desktop_image_url }}" data-img-role="hero" alt="{{ slide.title|default:'اسلاید' }}" loading="eager">{% endif %}
-      </picture>
-      {% if slide.title or slide.subtitle or slide.show_button %}
+      {% include "storefront_builder/partials/hero_slide_media.html" with slide=slide dest=dest picture_class="hero-media" img_alt=slide.title|default:"اسلاید" loading="eager" %}
+      {% if slide.title or slide.subtitle or slide.show_button and slide.button_label %}
       <div class="hero-text">
         {% if slide.title %}<h1>{{ slide.title }}</h1>{% endif %}
         {% if slide.subtitle %}<p>{{ slide.subtitle }}</p>{% endif %}
-        {% if slide.show_button and slide.button_label %}
-        {% resolve_destination slide as dest %}
-        {% if dest.url %}<a class="hero-cta" href="{{ dest.url }}" {% if dest.open_new_tab %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ slide.button_label }}</a>{% endif %}
+        {% if slide.show_button and slide.button_label and dest.url %}
+        <a class="hero-cta" href="{{ dest.url }}"{% if dest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ slide.button_label }}</a>
         {% endif %}
       </div>
       {% endif %}

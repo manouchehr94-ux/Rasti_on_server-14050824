@@ -4,9 +4,30 @@
 هرگز '#' برنمی‌گرداند. اگر مقصدی معتبر نباشد، None برمی‌گرداند.
 """
 
+from django.core.exceptions import ValidationError
 from django.urls import reverse
 
-from .models import DestinationType
+from .models import DestinationType, validate_external_url
+
+
+def _same_store_or_unscoped(owner_store_id, target) -> bool:
+    if target is None:
+        return False
+    if owner_store_id is None:
+        return True
+    target_store_id = getattr(target, "store_id", None)
+    return target_store_id is None or target_store_id == owner_store_id
+
+
+def _safe_external_url(raw_url: str | None) -> str | None:
+    url = (raw_url or "").strip()
+    if not url:
+        return None
+    try:
+        validate_external_url(url)
+    except ValidationError:
+        return None
+    return url
 
 
 def resolve_destination_url(instance) -> str | None:
@@ -14,7 +35,7 @@ def resolve_destination_url(instance) -> str | None:
 
     بازمی‌گرداند:
     - URL معتبر (رشته) اگر مقصد قابل حل باشد
-    - None اگر مقصدی وجود نداشته باشد یا شیء مقصد حذف شده باشد
+    - None اگر مقصدی وجود نداشته باشد یا شیء مقصد حذف شده باشد یا متعلق به فروشگاه دیگری باشد یا URL ناامن باشد
 
     هرگز بازنمی‌گرداند:
     - '#'
@@ -22,31 +43,36 @@ def resolve_destination_url(instance) -> str | None:
     - URL خطرناک
     """
     dtype = instance.destination_type
+    owner_store_id = (
+        instance._destination_owner_store_id()
+        if hasattr(instance, "_destination_owner_store_id")
+        else getattr(instance, "store_id", None)
+    )
 
     if dtype == DestinationType.NONE:
         return None
 
     if dtype == DestinationType.CATEGORY:
         category = instance.destination_category
-        if category is None:
+        if not _same_store_or_unscoped(owner_store_id, category):
             return None
         return reverse("catalog:product-list") + f"?category={category.slug}"
 
     if dtype == DestinationType.PRODUCT:
         product = instance.destination_product
-        if product is None:
+        if not _same_store_or_unscoped(owner_store_id, product):
             return None
         return reverse("catalog:product-detail", args=[product.slug])
 
     if dtype == DestinationType.BRAND:
         brand = instance.destination_brand
-        if brand is None:
+        if not _same_store_or_unscoped(owner_store_id, brand):
             return None
         return reverse("catalog:product-list") + f"?brand={brand.slug}"
 
     if dtype == DestinationType.COLLECTION:
         collection = instance.destination_collection
-        if collection is None:
+        if not _same_store_or_unscoped(owner_store_id, collection):
             return None
         return reverse("catalog:collection-detail", args=[collection.slug])
 
@@ -57,8 +83,7 @@ def resolve_destination_url(instance) -> str | None:
         return reverse("cart:detail")
 
     if dtype == DestinationType.EXTERNAL:
-        url = (instance.destination_external_url or "").strip()
-        return url if url else None
+        return _safe_external_url(instance.destination_external_url)
 
     return None
 
@@ -118,8 +143,7 @@ def resolve_destination_setting(store, destination: dict | None) -> dict:
     elif dtype == DestinationType.CART:
         url = reverse("cart:detail")
     elif dtype == DestinationType.EXTERNAL:
-        raw_url = (destination.get("destination_external_url") or "").strip()
-        url = raw_url or None
+        url = _safe_external_url(destination.get("destination_external_url"))
 
     is_external = dtype == DestinationType.EXTERNAL
     return {

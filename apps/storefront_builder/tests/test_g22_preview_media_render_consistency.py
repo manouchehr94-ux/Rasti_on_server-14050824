@@ -49,6 +49,7 @@ from PIL import Image
 from apps.content.models import HeroSlide, MediaAsset, PromotionalBanner, StoryRailItem
 from apps.storefront_builder.models import StorefrontSection
 from apps.storefront_builder.services import layout_service as svc
+from apps.storefront_builder.services import live_hero_service as lhs
 from apps.storefront_builder.services.render_service import build_page_render_items
 from apps.stores.models import Store, StoreMembership
 
@@ -145,7 +146,7 @@ class HeroClonedDraftAssetBackedTests(_RenderMediaTestBase):
         self._publish_section_with("hero_banner", build)
 
         draft_section = self._cloned_draft_section("hero_banner")
-        cloned = HeroSlide.objects.get(section=draft_section)
+        cloned = lhs.list_managed_hero_slides(self.store, draft_section).get()
         # Canonical asset reference cloned; legacy file empty (the crash setup).
         self.assertEqual(cloned.desktop_asset_id, asset.pk)
         self.assertFalse(bool(cloned.desktop_image))
@@ -195,7 +196,7 @@ class HeroMobileMediaTests(_RenderMediaTestBase):
 
         self._publish_section_with("hero_banner", build)
         draft_section = self._cloned_draft_section("hero_banner")
-        cloned = HeroSlide.objects.get(section=draft_section)
+        cloned = lhs.list_managed_hero_slides(self.store, draft_section).get()
         self.assertEqual(cloned.mobile_asset_id, mobile_asset.pk)
         self.assertFalse(bool(cloned.mobile_image))
 
@@ -290,7 +291,7 @@ class PreviewRouteAcceptanceTests(_RenderMediaTestBase):
         page = draft.get_page("home")
         page.containers.all().delete()
         draft_section = draft.sections.get(section_key="hero_banner")
-        cloned = HeroSlide.objects.get(section=draft_section)
+        cloned = lhs.list_managed_hero_slides(self.store, draft_section).get()
         self.assertEqual(cloned.desktop_asset_id, asset.pk)
         self.assertFalse(bool(cloned.desktop_image))
 
@@ -369,7 +370,7 @@ class MissingMediaSafeBehaviorTests(_RenderMediaTestBase):
 
         self._publish_section_with("hero_banner", build)
         draft_section = self._cloned_draft_section("hero_banner")
-        cloned = HeroSlide.objects.get(section=draft_section)
+        cloned = lhs.list_managed_hero_slides(self.store, draft_section).get()
         self.assertEqual(cloned.desktop_asset_id, desktop_asset.pk)
         self.assertIsNone(cloned.mobile_asset_id)
         self.assertFalse(bool(cloned.mobile_image))

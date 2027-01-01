@@ -2,28 +2,26 @@
 {% comment %}
 Reusable editorial atelier hero. It uses only the current Store's real
 HeroSlide records: copy/CTA from the first slide and up to three slide images
-shown simultaneously in tall arch frames. No copied reference artwork, IDs,
-or Ready Template branches.
+shown simultaneously in tall arch frames. Each arch resolves and links to its
+own HeroSlide destination independently.
 {% endcomment %}
 {% if hero_slides %}
 {% with lead=hero_slides.0 %}
+{% resolve_destination lead as lead_dest %}
 <section class="section hero-atelier">
   <div class="hero-atelier-inner">
     <div class="hero-atelier-copy">
       {% if lead.title %}<h1>{{ lead.title }}</h1>{% endif %}
       {% if lead.subtitle %}<p>{{ lead.subtitle }}</p>{% endif %}
-      {% if lead.show_button and lead.button_label %}
-        {% resolve_destination lead as dest %}
-        {% if dest.url %}<a class="hero-atelier-cta" href="{{ dest.url }}" {% if dest.open_new_tab %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ lead.button_label }}</a>{% endif %}
+      {% if lead.show_button and lead.button_label and lead_dest.url %}
+        <a class="hero-atelier-cta" href="{{ lead_dest.url }}"{% if lead_dest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ lead.button_label }}</a>
       {% endif %}
     </div>
     <div class="hero-atelier-arches">
       {% for s in hero_slides|slice:":3" %}
+      {% resolve_destination s as arch_dest %}
       <figure class="hero-atelier-arch">
-        <picture>
-          {% if s.mobile_image_url %}<source media="(max-width:680px)" srcset="{{ s.mobile_image_url }}">{% endif %}
-          {% if s.desktop_image_url %}<img src="{{ s.desktop_image_url }}" data-img-role="hero" alt="{{ s.title|default:'تصویر مجموعه' }}" loading="{% if forloop.first %}eager{% else %}lazy{% endif %}">{% endif %}
-        </picture>
+        {% include "storefront_builder/partials/hero_slide_media.html" with slide=s dest=arch_dest img_alt=s.title|default:"تصویر مجموعه" loading=forloop.first|yesno:"eager,lazy" %}
       </figure>
       {% endfor %}
     </div>

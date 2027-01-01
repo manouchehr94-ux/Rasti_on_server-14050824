@@ -11,13 +11,13 @@ Picture sizing: natural aspect ratio by default; the frame fills a manually size
 «نحوه جاگیری تصویر» (--img-fit: contain = whole picture, cover = fill the frame) and «کانون تصویر» (--img-pos).
 {% endcomment %}
 {% with banner=banners.0 %}
-{% if banner and banner.desktop_image_url %}
+{% if banner and banner.has_any_image %}
 {% resolve_destination banner as bdest %}
 <section class="section linked-image">
   {% if bdest.url %}<a class="linked-image-frame"{% if is_builder_preview %} data-linked-href="{{ bdest.url }}" title="لینک به: {{ bdest.url }} (در پیش‌نمایش باز نمی‌شود؛ برای انتخاب بخش کلیک کنید)"{% else %} href="{{ bdest.url }}"{% if bdest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}{% endif %}>{% else %}<div class="linked-image-frame"{% if is_builder_preview %}{% endif %}>{% endif %}
     <picture>
-      {% if banner.mobile_image_url %}<source media="(max-width:680px)" srcset="{{ banner.mobile_image_url }}">{% endif %}
-      <img class="linked-image-img" src="{{ banner.desktop_image_url }}" data-img-role="banner" alt="{{ banner.title }}" loading="{% if is_builder_preview %}eager{% else %}lazy{% endif %}">
+      {% if banner.has_mobile_image and banner.has_desktop_image %}<source media="(max-width:680px)" srcset="{{ banner.mobile_image_url }}">{% endif %}
+      <img class="linked-image-img" src="{{ banner.effective_desktop_url }}" data-img-role="banner" data-rm-mode="{{ banner.responsive_mode }}" alt="{{ banner.title }}" loading="{% if is_builder_preview %}eager{% else %}lazy{% endif %}">
     </picture>
   {% if bdest.url %}</a>{% else %}</div>{% endif %}
 </section>

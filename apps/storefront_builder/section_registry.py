@@ -2198,6 +2198,9 @@ def _validate_category_grid_settings(raw: dict) -> dict:
         cleaned["photo_label_placement"] = "overlap"
     if raw.get("photo_frame") == "organic":
         cleaned["photo_frame"] = "organic"
+    tile_visual_mode = raw.get("tile_visual_mode")
+    if tile_visual_mode in ("image", "icon"):
+        cleaned["tile_visual_mode"] = tile_visual_mode
     cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
@@ -2225,6 +2228,14 @@ CATEGORY_GRID_SCHEMA = SettingsSchema(fields=(
     SettingsField(
         "display_mode", "نوع نمایش", "choice", "basic", default="grid",
         choices=tuple((x, x) for x in CATEGORY_GRID_DISPLAY_MODES),
+    ),
+    SettingsField(
+        "tile_visual_mode", "ظاهر کارت دسته‌بندی", "choice", "basic", default="image",
+        choices=(
+            ("image", "نمایش تصویر دسته‌بندی (با جایگزین آیکون)"),
+            ("icon", "فقط آیکون و پس‌زمینه رنگی"),
+        ),
+        visible_when=(("display_mode", ("grid", "carousel")),),
     ),
     SettingsField(
         "photo_label_placement", "جای نام دسته در کارت تصویری", "choice", "advanced", default="below",
@@ -3569,7 +3580,7 @@ _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
     "hero_banner": SectionDefinition(
         key="hero_banner", label_fa="اسلایدر اصلی", icon="image",
         capabilities=frozenset({
-            "appearance_override", "background", "layout_height", "layout_width", "motion", "spacing", "design_image_position"}),
+            "appearance_override", "background", "layout_height", "layout_width", "motion", "spacing", "design_image_fit", "design_image_position"}),
         template_name="storefront_builder/sections/hero_banner.html",
         validate_settings=_validate_slider_settings, default_settings=default_slider_settings,
         duplicable=True, removable=True, has_settings_form=True, category_fa="تصاویر و تبلیغات",
@@ -3664,7 +3675,7 @@ _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
     "image_slider": SectionDefinition(
         key="image_slider", label_fa="اسلایدر تصویر", icon="images",
         capabilities=frozenset({
-            "background", "layout_height", "layout_width", "motion", "spacing", "design_image_position"}),
+            "background", "layout_height", "layout_width", "motion", "spacing", "design_image_fit", "design_image_position"}),
         template_name="storefront_builder/sections/image_slider.html",
         validate_settings=_validate_slider_settings, default_settings=default_slider_settings,
         duplicable=True, removable=True, has_settings_form=True, category_fa="تصاویر و تبلیغات",
@@ -3673,7 +3684,7 @@ _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
     "single_banner": SectionDefinition(
         key="single_banner", label_fa="بنر تکی", icon="image",
         capabilities=frozenset({
-            "background", "layout_width", "motion", "spacing",
+            "background", "layout_width", "motion", "spacing", "design_image_fit", "design_image_position",
         }),
         template_name="storefront_builder/sections/single_banner.html",
         # Task 6 (Group C) disposition: FIXED/STATIC, deliberately. Its
@@ -3706,7 +3717,7 @@ _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
     "multi_banner": SectionDefinition(
         key="multi_banner", label_fa="ردیف چند بنری", icon="layout-grid",
         capabilities=frozenset({
-            "background", "columns", "columns_visual", "layout_width", "motion", "spacing", "design_image_position", "design_image_ratio", "design_gap", "design_frame", "design_mobile_layout", "design_text",}),
+            "background", "columns", "columns_visual", "layout_width", "motion", "spacing", "design_image_fit", "design_image_position", "design_image_ratio", "design_gap", "design_frame", "design_mobile_layout", "design_text",}),
         template_name="storefront_builder/sections/multi_banner.html",
         # Task 6 (Group C) — the U1A finding above is now resolved: see
         # ``_validate_multi_banner_settings``/``MULTI_BANNER_SCHEMA``.

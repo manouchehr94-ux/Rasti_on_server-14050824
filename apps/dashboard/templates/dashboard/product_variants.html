@@ -173,7 +173,7 @@
         <td>
           {% with img=variant.display_image %}
           {% if img %}
-          <div class="variant-thumb" style="width:36px;height:36px;border-radius:8px;background-size:cover;background-position:center;background-image:url('{{ img.thumbnail.url|default:img.image.url }}')" title="{% if img.variant_id %}تصویر اختصاصی تنوع{% else %}تصویر عمومی کالا{% endif %}"></div>
+          <div class="variant-thumb" style="width:36px;height:36px;border-radius:8px;background-size:cover;background-position:center;background-image:url('{{ img.display_thumbnail_url }}')" title="{% if img.variant_id %}تصویر اختصاصی تنوع{% else %}تصویر عمومی کالا{% endif %}"></div>
           {% else %}
           <div class="variant-thumb" style="width:36px;height:36px;border-radius:8px;background:var(--primary-soft)"></div>
           {% endif %}

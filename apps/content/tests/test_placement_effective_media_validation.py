@@ -81,10 +81,34 @@ class _ClonedAssetBackedPlacementCaseMixin:
 
 
 class HeroSlideClonedAssetBackedFullCleanTests(_ClonedAssetBackedPlacementCaseMixin, TestCase):
+    """RS-HERO-002: HeroSlide is live-scoped (HeroSlideContentSet) rather than
+    version-cloned on publish(); asset-backed slides with an empty legacy
+    ImageField (e.g. from section duplication or default adoption) must still
+    pass full_clean()."""
     model = HeroSlide
     section_key = "hero_banner"
     asset_field = "desktop_asset"
     legacy_field = "desktop_image"
+
+    def _build_cloned_placement(self):
+        from apps.storefront_builder.services import live_hero_service as lhs
+        from apps.storefront_builder.services import section_structure_service as sss
+
+        store = _akhlaghi()
+        draft = svc.get_or_create_draft(store)
+        section = StorefrontSection.objects.create(
+            version=draft, section_key=self.section_key, order=950,
+        )
+        HeroSlide.objects.filter(store=store, section__isnull=True, content_set__isnull=True).delete()
+        HeroSlide.objects.create(
+            store=store, section=None, content_set=None, title="اولیه",
+            desktop_image=_img(), is_active=True,
+        )
+        lhs.adopt_store_defaults_to_live_hero(
+            store, section, asset_fields={"desktop_image": "desktop_asset", "mobile_image": "mobile_asset"},
+        )
+        duplicated = sss.duplicate_section(draft=draft, section_id=section.pk)
+        return lhs.list_managed_hero_slides(store, duplicated).get()
 
     def test_cloned_placement_has_asset_but_empty_legacy_field(self):
         cloned = self._build_cloned_placement()

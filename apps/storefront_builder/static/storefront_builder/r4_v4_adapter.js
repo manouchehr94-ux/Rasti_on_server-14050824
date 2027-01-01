@@ -61,8 +61,25 @@
       : position.registeredSection
         ? doc.querySelector('[data-master-section="' + CSS.escape(position.registeredSection) + '"]')
         : position.section && doc.querySelector('[data-section-id="' + position.section + '"]');
-    el('canvasViewport').scrollTo(position.left, position.top);
+    const shouldOpenInspector = Boolean(
+      position.openSectionInspector &&
+      target &&
+      Number(position.openSectionInspector) === Number(position.section)
+    );
+    if (shouldOpenInspector) {
+      try { target.scrollIntoView({block: 'center', behavior: 'instant'}); } catch {}
+    } else {
+      el('canvasViewport').scrollTo(position.left, position.top);
+    }
     select(target && target.getClientRects().length ? target : null);
+    if (shouldOpenInspector && selectedSection) {
+      if (window.history.state?.v4Workspace?.openSectionInspector) {
+        const cleaned = {...window.history.state.v4Workspace};
+        delete cleaned.openSectionInspector;
+        window.history.replaceState({...window.history.state, v4Workspace: cleaned}, '', location.href);
+      }
+      editSection(selectedSection);
+    }
   }
   const sectionTools = [
     ['نمایش یا مخفی کردن بخش', 'section.toggle_active', '◉'],
@@ -306,7 +323,7 @@
   }
 
   async function write(key, fields, endpoint = data.urls[key], {refreshSection = false, keepEditorOpen = false} = {}) {
-    if (busy) return;
+    if (busy) return false;
     busy = true;
     let reloading = false;
     setWorkspaceInert(true);
@@ -345,7 +362,7 @@
         const issue = result.code || result.error;
         const message = messages[issue] || result.message || (result.path ? issue : 'تغییر ذخیره نشد. مقدارهای واردشده را بررسی کنید.');
         reportWriteError([result.path, message].filter(Boolean).join(' · '));
-        return;
+        return false;
       }
       const installed = key === 'template' && fields.install_and_publish === true;
       const saved = key === 'publish' || installed ? 'نسخهٔ فروشگاه منتشر شد.' : 'تغییرات ذخیره شد.';
@@ -380,7 +397,7 @@
             }
           } else el('closeElementEditor').click();
           status.textContent = saved;
-          return;
+          return true;
         } catch {
           // The write already succeeded. Recover from the canonical route
           // instead of asking the user to retry an accepted mutation.
@@ -388,6 +405,17 @@
       }
       if (fields.mutation?.type === 'composition.clear_shared_region') {
         position.clearedPlacement = fields.mutation.placement;
+      }
+      if (
+        key === 'mutate' &&
+        (fields.mutation?.type === 'section.add' || fields.mutation?.type === 'cell.add_section') &&
+        Number.isSafeInteger(result.created_section_id) &&
+        result.created_section_id > 0
+      ) {
+        position.node = null;
+        position.registeredSection = null;
+        position.section = result.created_section_id;
+        position.openSectionInspector = result.created_section_id;
       }
       const pageMutation = fields.mutation;
       const nextPage = {
@@ -408,12 +436,14 @@
       reloading = true;
       if (key === 'template' && data.master) {
         location.assign(new URL(location.pathname, location.origin));
-        return;
+        return true;
       }
       location.reload();
+      return true;
     } catch {
       reloading = false;
       reportWriteError('نتیجهٔ درخواست مشخص نیست. پیش‌نویس را دوباره بررسی کنید.');
+      return false;
     } finally {
       busy = false;
       if (!reloading) setWorkspaceInert(false);
@@ -931,7 +961,9 @@
 
   function appendSections(entries) {
     for (const item of entries) {
-      const card = row(item.label, () => mutate({type: 'section.add', page_type: data.page, section_key: item.key}));
+      const card = row(item.label, () => {
+        mutate({type: 'section.add', page_type: data.page, section_key: item.key});
+      });
       bindPointerDrag(card, {kind: 'ready-section', key: item.key, label: item.label});
     }
   }
@@ -2083,8 +2115,8 @@
   }
 
   function field(parent, label, value, options = {}) {
-    const row = document.createElement('div');
-    row.className = 'field-col';
+    const row = document.createElement(options.type === 'checkbox' ? 'label' : 'div');
+    row.className = options.type === 'checkbox' ? 'field-row field-checkbox' : 'field-col';
     const caption = document.createElement('span');
     caption.className = 'field-label';
     caption.textContent = label;
@@ -2101,7 +2133,8 @@
       }
     }
     input.value = value ?? '';
-    row.append(caption, input);
+    if (options.type === 'checkbox') { input.className = 'ui-checkbox'; row.append(input, caption); }
+    else row.append(caption, input);
     parent.append(row);
     return input;
   }
@@ -2829,8 +2862,9 @@
             ? Math.max(40, Math.min(1600, Math.round(Number(sizeState.minHeight.value) || 40)))
             : 0;
           const nextAlign = nextW < 100 ? (sizeState.widthAlign.value || 'center') : 'center';
-          if (nextW !== sizeState.initWidth) resizePayload.width = nextW === 100 ? null : nextW;
-          if (nextH !== sizeState.initHeight) resizePayload.height = nextH === 0 ? null : nextH;
+          const isBaseBp = !sizeState.breakpoint || sizeState.breakpoint === 'base';
+          if (nextW !== sizeState.initWidth) resizePayload.width = (isBaseBp && nextW === 100) ? null : nextW;
+          if (nextH !== sizeState.initHeight) resizePayload.height = (isBaseBp && nextH === 0) ? null : nextH;
           if (nextW < 100 && nextAlign !== sizeState.initAlign) resizePayload.align = nextAlign;
         }
         const hasPatch = Object.keys(patch).length > 0;
@@ -4235,11 +4269,26 @@
         const sectionTarget = isRegistered ? selectedRegisteredSection : selectedSection;
         const mode = breakpoint();
         const minHVar = mode === 'mobile' ? '--d-minh-m' : mode === 'tablet' ? '--d-minh-t' : '--d-minh';
+        const minHFlag = mode === 'mobile' ? 'minh-m' : mode === 'tablet' ? 'minh-t' : 'minh';
         const widthVar = mode === 'mobile' ? '--d-w-m' : mode === 'tablet' ? '--d-w-t' : '--d-w';
+        const widthFlag = mode === 'mobile' ? 'w-m' : mode === 'tablet' ? 'w-t' : 'w';
         const parentEl = element.parentElement;
         const parentWidth = Math.max(starting.width, parentEl ? parentEl.clientWidth : starting.width, 1);
         const watchedProps = [minHVar, 'min-height', widthVar, 'width'];
         const previous = watchedProps.map(name => [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)]);
+        const prevDataD = element.getAttribute('data-d');
+        const ensureDataDFlag = flag => {
+          const tokens = (element.getAttribute('data-d') || '').split(/\s+/).filter(Boolean);
+          if (!tokens.includes(flag)) {
+            tokens.push(flag);
+            element.setAttribute('data-d', tokens.join(' '));
+          }
+        };
+        const removeDataDFlag = flag => {
+          const tokens = (element.getAttribute('data-d') || '').split(/\s+/).filter(Boolean).filter(t => t !== flag);
+          if (tokens.length) element.setAttribute('data-d', tokens.join(' '));
+          else element.removeAttribute('data-d');
+        };
         let nextHeight = null;
         let nextWidthPct = null;
         step = move => {
@@ -4248,6 +4297,9 @@
             nextHeight = Math.max(40, Math.min(1600, Math.round(starting.height + deltaY / scale)));
             element.style.setProperty(minHVar, nextHeight + 'px');
             element.style.setProperty('min-height', nextHeight + 'px');
+            if (mode === 'mobile') removeDataDFlag('minh-m-auto');
+            if (mode === 'tablet') removeDataDFlag('minh-t-auto');
+            ensureDataDFlag(minHFlag);
           }
           if (axes.includes('width')) {
             const deltaX = move.clientX - event.clientX;
@@ -4255,11 +4307,14 @@
             nextWidthPct = Math.max(30, Math.min(100, Math.round((targetPx / parentWidth) * 100)));
             element.style.setProperty(widthVar, nextWidthPct + '%');
             element.style.setProperty('width', nextWidthPct + '%');
+            ensureDataDFlag(widthFlag);
           }
           position();
         };
         restore = () => {
           for (const [name, value, priority] of previous) element.style.setProperty(name, value, priority);
+          if (prevDataD === null) element.removeAttribute('data-d');
+          else element.setAttribute('data-d', prevDataD);
           position();
         };
         commit = () => {
@@ -4267,22 +4322,30 @@
             ? {type: 'registered_section.resize', slot: sectionTarget, breakpoint: mode}
             : {type: 'section.resize', section_id: Number(sectionTarget), breakpoint: mode};
           if (nextHeight !== null) resizeMutation.height = nextHeight;
-          if (nextWidthPct !== null) resizeMutation.width = nextWidthPct === 100 ? null : nextWidthPct;
-          mutate(resizeMutation, {refreshSection: true});
+          if (nextWidthPct !== null) resizeMutation.width = (mode === 'base' && nextWidthPct === 100) ? null : nextWidthPct;
+          Promise.resolve(mutate(resizeMutation, {refreshSection: true})).then(res => {
+            if (res === false || (res && res.ok === false)) restore();
+          }).catch(() => restore());
         };
       }
 
+      let committed = false;
       event.preventDefault();
       window.addEventListener('keydown', onKeyDown, {signal: gesture.signal});
       handle.setPointerCapture(event.pointerId);
       handle.addEventListener('pointermove', step, {signal: gesture.signal});
-      handle.addEventListener('lostpointercapture', () => {
+      const cancelGesture = () => {
+        if (committed) return;
+        cancelled = true;
         gesture.abort();
         restore();
-      }, {once: true, signal: gesture.signal});
+      };
+      handle.addEventListener('pointercancel', cancelGesture, {once: true, signal: gesture.signal});
+      handle.addEventListener('lostpointercapture', cancelGesture, {once: true, signal: gesture.signal});
       handle.addEventListener('pointerup', move => {
         if (cancelled) return;
         if (move.clientX === event.clientX && move.clientY === event.clientY) return;
+        committed = true;
         step(move);
         gesture.abort();
         commit();
@@ -7657,6 +7720,22 @@
       backDash.textContent = 'بازگشت به داشبورد';
       el('studioCtxRight').append(backDash);
     }
+    if (data.urls.sliders_hub) {
+      const slidersLink = document.createElement('a');
+      slidersLink.id = 'ctxSlidersHub';
+      slidersLink.className = 'btn-secondary';
+      slidersLink.href = data.urls.sliders_hub;
+      slidersLink.textContent = 'مدیریت اسلایدرها';
+      el('studioCtxRight').append(slidersLink);
+    }
+    if (data.urls.design_history) {
+      const historyLink = document.createElement('a');
+      historyLink.id = 'ctxDesignHistory';
+      historyLink.className = 'btn-secondary';
+      historyLink.href = data.urls.design_history;
+      historyLink.textContent = 'تاریخچه نسخه‌ها';
+      el('studioCtxRight').append(historyLink);
+    }
     el('studioCtxRight').append(galleryShortcut);
     const opsWrap = document.createElement('div');
     opsWrap.className = 'v4-dropdown-wrap';
@@ -7779,7 +7858,11 @@
     } else if (reqAction === 'import' && data.urls.private) {
       openHtmlImportModal({privateMode: true});
     } else if (reqPanel && ['appearance', 'header', 'footer', 'structure'].includes(reqPanel)) {
-      const targetRail = reqPanel === 'structure' ? 'layers' : 'design';
+      const targetRail = reqPanel === 'structure'
+        ? 'layers'
+        : (reqPanel === 'header' || reqPanel === 'footer')
+          ? 'pages'
+          : 'design_system';
       if (Object.hasOwn(titles, targetRail)) {
         rail = targetRail;
         document.querySelector('.rail .active')?.classList.remove('active');

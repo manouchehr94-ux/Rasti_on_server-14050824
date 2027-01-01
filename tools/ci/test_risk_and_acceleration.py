@@ -587,7 +587,8 @@ class OperationsCenterCompatibilityTests(unittest.TestCase):
 
     def test_full_ci_workflow_passes_real_ops_center_consumer_with_zero_skipped_jobs(self) -> None:
         jobs = self._build_full_ci_jobs()
-        self.assertEqual(len(jobs), 20, "FULL CI must emit 20 jobs (including 6 tenant shards) and 0 skipped jobs")
+        self.assertEqual(len(jobs), 21, "FULL CI must emit 21 jobs (including 6 tenant shards and native Windows QA) and 0 skipped jobs")
+        self.assertIn(self.ci_integration.CI_JOB_PREFIX + "Native Windows PowerShell QA", {j["name"] for j in jobs})
         payload = self._build_evidence_payload(jobs)
         result = self.ci_integration.verify_ci_evidence_payload(
             payload,
@@ -598,8 +599,8 @@ class OperationsCenterCompatibilityTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["ci_status"], self.ReleaseCandidate.CI_VERIFIED)
-        self.assertEqual(result["jobs_passed"], 20)
-        self.assertEqual(result["jobs_total"], 20)
+        self.assertEqual(result["jobs_passed"], 21)
+        self.assertEqual(result["jobs_total"], 21)
         self.assertEqual(result["jobs_passed"], result["jobs_total"])
 
         # Verify engine_adapter.evaluate_release_gates accepts this exact candidate for ci_green
@@ -654,8 +655,8 @@ class OperationsCenterCompatibilityTests(unittest.TestCase):
             expected_artifact_sha256=skip_payload["artifact_sha256"],
             require_hmac=False,
         )
-        self.assertEqual(skip_res["jobs_passed"], 19)
-        self.assertEqual(skip_res["jobs_total"], 20)
+        self.assertEqual(skip_res["jobs_passed"], 20)
+        self.assertEqual(skip_res["jobs_total"], 21)
         cand = self.ReleaseCandidate(
             source_sha=skip_payload["source_sha"],
             target_sha=skip_payload["target_sha"],

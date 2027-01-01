@@ -142,6 +142,9 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             }.items()
         }
         urls["dashboard"] = reverse("dashboard:dashboard")
+        if not master and not is_master_workspace:
+            urls["design_history"] = reverse("dashboard:storefront-builder-history")
+            urls["sliders_hub"] = reverse("dashboard:storefront-builder-sliders")
         if can_use_libraries(request):
             urls["private"] = reverse("dashboard:storefront-builder-v4-private")
             urls["private_instruction"] = reverse("dashboard:storefront-builder-v4-private-instruction")

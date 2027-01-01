@@ -1,0 +1,66 @@
+{% extends "dashboard/base_admin.html" %}
+{% block title %}مدیریت اسلایدرها — پنل مدیریت{% endblock %}
+{% block page_title %}مدیریت اسلایدرها{% endblock %}
+{% block page_sub %}اسلایدرهای همین فروشگاه؛ تغییر اسلایدهای بخش‌های منتشرشده مستقیماً روی سایت زنده اعمال می‌شود بدون اینکه پیش‌نویس طراحی منتشر شود{% endblock %}
+
+{% block content %}
+<div class="page-head" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <a class="btn btn-primary" href="{% if can_use_r4_v4_studio %}{% url 'dashboard:storefront-builder-r4-v4' %}{% else %}{% url 'dashboard:storefront-builder-editor' %}{% endif %}">ورود به استودیو طراحی</a>
+    <a class="btn btn-secondary" href="{% url 'dashboard:storefront-builder-media-hub' %}">مرکز رسانه‌های بخش‌ها</a>
+    <a class="btn btn-secondary" href="{% url 'dashboard:hero-list' %}">رسانه‌های مشترک فروشگاه</a>
+  </div>
+</div>
+
+{% if not entries %}
+<div class="card" style="padding:28px;text-align:center;" data-sliders-empty-state>
+  <p style="margin:0 0 12px;color:var(--muted,#64748b);font-size:14px;">
+    هنوز هیچ بخش اسلایدری در طراحی این فروشگاه تعریف نشده است.
+  </p>
+  <a class="btn btn-primary" href="{% if can_use_r4_v4_studio %}{% url 'dashboard:storefront-builder-r4-v4' %}{% else %}{% url 'dashboard:storefront-builder-editor' %}{% endif %}">
+    افزودن اسلایدر در استودیو طراحی
+  </a>
+</div>
+{% else %}
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:14px;" data-sliders-list>
+  {% for entry in entries %}
+  <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:10px;" data-slider-entry="{{ entry.section.stable_id }}">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <strong style="font-size:15px;">
+        {{ entry.title }}
+        {% if entry.duplicate_title %}
+        <span style="font-size:11.5px;color:var(--muted,#64748b);font-weight:normal;" dir="ltr">(#{{ entry.stable_short }})</span>
+        {% endif %}
+      </strong>
+      {% if entry.has_published %}
+      <span class="badge badge-success" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:#ecfdf5;color:#047857;">منتشرشده در سایت</span>
+      {% else %}
+      <span class="badge" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;">فقط در پیش‌نویس</span>
+      {% endif %}
+    </div>
+    <div style="font-size:12.5px;color:var(--muted,#64748b);display:flex;flex-wrap:wrap;gap:10px;">
+      <span>صفحه: {{ entry.page_label }}{% if entry.resource_key %} (<bdi dir="ltr">{{ entry.resource_key }}</bdi>){% endif %}</span>
+      <span>تعداد اسلایدها: {{ entry.draft_count }}</span>
+    </div>
+    {% if entry.is_draft_only %}
+    <div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 10px;" data-draft-only-notice>
+      برای نمایش بخش جدید ابتدا طراحی را منتشر کنید
+    </div>
+    {% else %}
+    <div style="font-size:12px;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:6px 10px;">
+      تغییر اسلایدها بلافاصله روی سایت زنده اعمال می‌شود بدون انتشار پیش‌نویس طراحی.
+    </div>
+    {% endif %}
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border,#e5e7eb);">
+      <a class="btn btn-primary btn-sm" href="{% url 'dashboard:storefront-builder-section-media-list-stable' stable_id=entry.section.stable_id kind=entry.kind %}">
+        مدیریت اسلایدها
+      </a>
+      <a class="btn btn-secondary btn-sm" href="{% url 'dashboard:storefront-builder-section-media-add-stable' stable_id=entry.section.stable_id kind=entry.kind %}">
+        + افزودن اسلاید
+      </a>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

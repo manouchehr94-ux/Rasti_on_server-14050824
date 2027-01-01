@@ -118,9 +118,9 @@ class CapabilityRegistryIsTheSourceOfTruthTests(SimpleTestCase):
             "blog_posts": 29, "amazing_offers": 24, "decorative_strip": 4,
             # R4-11: sections that show merchant images now offer the image controls (fit / position / ratio, R4-13 zoom) and nothing else
             "best_sellers": 4, "newest_products": 4, "discounted_products": 4, "collection_tiles": 5,
-            "hero_banner": 1, "image_slider": 1, "image_text": 2,
+            "hero_banner": 2, "image_slider": 2, "single_banner": 2, "image_text": 2,
             # V5 composition: card-row / text sections offer the phone layout, vertical placement, finer ratios, gap, corners
-            "multi_banner": 17, "trust_features": 3, "testimonials": 2, "quick_links": 2, "video_section": 2, "rich_text": 15,
+            "multi_banner": 18, "trust_features": 3, "testimonials": 2, "quick_links": 2, "video_section": 2, "rich_text": 15,
             # V5 «عکس لینک‌دار»: border / radius / shadow / spacing + the image fit and focal point (no background, no copy)
             "linked_image": 14,
             # V5 PDP package 1: the two product-page sections reuse the Design Block (frame / text / buttons / price / gap / image
@@ -231,6 +231,14 @@ class LegacyDesignSettingsStayEditableTests(SimpleTestCase):
         for definition, key, value in cases:
             current = definition.default_settings()
             current["design"] = {key: value}
+            if definition.settings_schema is None:
+                # The media-owned single banner has no section-settings mutation;
+                # resize is the supported path (covered by the resize regression).
+                self.assertEqual(definition.key, "single_banner")
+                with self.assertRaises(ValueError):
+                    clean_section_schema_patch(definition, {"design": {}}, current)
+                self.assertEqual(current["design"][key], value)
+                continue
             out = clean_section_schema_patch(definition, {"title": "عنوان تازه"}, current) if "title" in {
                 f.key for f in definition.settings_schema.fields} else clean_section_schema_patch(
                 definition, {"design": {}}, current)

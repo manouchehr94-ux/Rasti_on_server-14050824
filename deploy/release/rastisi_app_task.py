@@ -24,7 +24,7 @@ import rastisi_common as C  # noqa: E402
 
 REQUIRED_ENV = ("DJANGO_SECRET_KEY", "DATABASE_URL", "DJANGO_ALLOWED_HOSTS", "RASTISI_RATE_LIMIT_CACHE_URL")
 RECOMMENDED_ENV = ("PAYMENT_CREDENTIAL_KEY", "DJANGO_CSRF_TRUSTED_ORIGINS")
-VERBS = ("envcheck", "check", "migrate-plan", "migrate", "offline-db-idle", "healthcheck", "publish-static", "smoke", "studio-host-check", "edge-health", "who")
+VERBS = ("envcheck", "check", "migrate-plan", "migrate", "offline-db-idle", "healthcheck", "publish-static", "smoke", "studio-host-check", "responsive-media-rollback-check", "edge-health", "who")
 
 
 def probe_script(ctx):
@@ -352,6 +352,22 @@ def v_studio_host_check(ctx, args):
     return emit(True, studio_host=studio_host, store_id=data.get("store_id"), admin_subdomain=data.get("admin_subdomain"))
 
 
+def v_responsive_media_rollback_check(ctx, args):
+    """RM-F04: Non-destructive fail-closed check before rolling back to a pre-Responsive-Media release."""
+    app, py = ctx.release_paths()
+    rc, out = ctx.run([str(py), "manage.py", "check_responsive_media_rollback", "--json"], app, timeout=120)
+    data = last_json(out)
+    if rc == 0 and isinstance(data, dict) and data.get("rollback_safe") is True:
+        return emit(True, rollback_safe=True, blocker_count=0)
+    blockers = data.get("blocker_count", "unknown") if isinstance(data, dict) else "unknown"
+    return emit(
+        False,
+        rollback_safe=False,
+        blocker_count=blockers,
+        error="mobile_only responsive media records block rollback to pre-unification code (count=%s, rc=%s)" % (blockers, rc),
+    )
+
+
 def v_edge_health(ctx, args):
     app, py = ctx.release_paths()
     script = Path(__file__).resolve().parent / 'rastisi_edge_probe.py'
@@ -361,7 +377,7 @@ def v_edge_health(ctx, args):
 
 
 HANDLERS = {"who": v_who, "envcheck": v_envcheck, "check": v_check, "migrate-plan": v_migrate_plan, "migrate": v_migrate,
-            "offline-db-idle": v_offline_db_idle, "healthcheck": v_healthcheck, "publish-static": v_publish_static, "smoke": v_smoke, "studio-host-check": v_studio_host_check, "edge-health": v_edge_health}
+            "offline-db-idle": v_offline_db_idle, "healthcheck": v_healthcheck, "publish-static": v_publish_static, "smoke": v_smoke, "studio-host-check": v_studio_host_check, "responsive-media-rollback-check": v_responsive_media_rollback_check, "edge-health": v_edge_health}
 
 
 def main(argv=None):

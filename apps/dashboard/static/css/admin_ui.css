@@ -1205,3 +1205,38 @@ html.au-management-open, html.au-management-open body { overflow: hidden; }
 :is(#identity-assets, form[action$="/settings/appearance/"]) .imgguide-transfer progress {
   accent-color: var(--accent-btn, var(--primary));
 }
+
+/* Full-width upload guidance above the category form's action row. */
+.cat-create-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,120px);gap:12px;align-items:start}
+.cat-create-main .form-group{min-width:0!important;margin:0}
+.cat-create-image,.cat-create-actions{grid-column:1/-1}
+.cat-create-actions{display:flex;justify-content:flex-end; padding-top:10px;border-top:1px solid var(--border)}
+@media(max-width:600px){.cat-create-main{grid-template-columns:minmax(0,1fr)}.cat-create-main .form-group{width:100%!important}}
+
+/* Q9: standalone add/edit media uses the same admin surface as other forms.
+   Not applied to the Studio dialog; all controls remain in the shared partial. */
+:where(.admin-body) .sfb-admin-media-form {
+  width: 100%;
+  max-width: 1160px;
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+:where(.admin-body) .sfb-admin-media-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+:where(.admin-body) .sfb-admin-media-heading h3 { margin: 0; }
+:where(.admin-body) .sfb-admin-media-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 720px) {
+  :where(.admin-body) .sfb-admin-media-form .card-body { padding: 12px; }
+}

@@ -12,15 +12,13 @@ invented: no slides, nothing rendered.
   <div class="hero-duo-viewport hero-inner">
     <div class="hero-duo-track" x-ref="track" tabindex="0" aria-label="اسلایدها">
       {% for s in hero_slides %}
+      {% resolve_destination s as dest %}
       <article class="hero-duo-slide"{% if is_builder_preview %} data-admin-edit-kind="media" data-admin-edit-id="{{ s.pk }}" data-admin-edit-title="{{ s.title|default:'اسلاید'|escape }}" data-admin-media-kind="hero-slides"{% endif %}>
-        <picture class="hero-duo-media">
-          {% if s.mobile_image_url %}<source media="(max-width:680px)" srcset="{{ s.mobile_image_url }}">{% endif %}
-          {% if s.desktop_image_url %}<img src="{{ s.desktop_image_url }}" data-img-role="hero" alt="{{ s.title|default:'اسلاید' }}" loading="{% if forloop.first %}eager{% else %}lazy{% endif %}">{% endif %}
-        </picture>
+        {% include "storefront_builder/partials/hero_slide_media.html" with slide=s dest=dest picture_class="hero-duo-media" img_alt=s.title|default:"اسلاید" loading=forloop.first|yesno:"eager,lazy" %}
         {% if s.title or s.show_button %}
         <div class="hero-duo-caption">
           {% if s.title %}<h2>{{ s.title }}</h2>{% endif %}
-          {% if s.show_button and s.button_label %}{% resolve_destination s as dest %}{% if dest.url %}<a class="hero-duo-cta" href="{{ dest.url }}"{% if dest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ s.button_label }}</a>{% endif %}{% endif %}
+          {% if s.show_button and s.button_label and dest.url %}<a class="hero-duo-cta" href="{{ dest.url }}"{% if dest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ s.button_label }}</a>{% endif %}
         </div>
         {% endif %}
       </article>

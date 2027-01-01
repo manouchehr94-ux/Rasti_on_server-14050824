@@ -70,7 +70,8 @@ class HeroSlideCrudTests(MediaViewsTestCase):
              "desktop_image": _img(), "is_active": "on"},
         )
         self.assertEqual(resp.status_code, 302)
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        from apps.storefront_builder.services import live_hero_service
+        slide = live_hero_service.list_managed_hero_slides(self.store, self.hero_section).get()
         self.assertEqual(slide.title, "اسلاید تست")
         self.assertEqual(slide.store_id, self.store.pk)
 
@@ -90,7 +91,8 @@ class HeroSlideCrudTests(MediaViewsTestCase):
             {"title": "اسلایدِ جستجو", "destination_type": "search", "desktop_image": _img(), "is_active": "on"},
         )
         self.assertEqual(resp.status_code, 302)
-        slide = HeroSlide.objects.get(section=self.hero_section)
+        from apps.storefront_builder.services import live_hero_service
+        slide = live_hero_service.list_managed_hero_slides(self.store, self.hero_section).get()
         self.assertEqual(slide.destination_type, "search")
 
     def test_add_slide_without_image_rejected(self):

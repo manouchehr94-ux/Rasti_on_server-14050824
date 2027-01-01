@@ -2,8 +2,19 @@
 {% load persian %}
 <div id="noCategoryBanner"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if not has_leaf_categories %}
-  <div class="info-box" style="border-color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)">
-    <img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> این فروشگاه هنوز هیچ دسته‌بندی‌ای ندارد — بدونِ دسته‌بندی، کالا قابلِ ذخیره نیست. در تبِ «اطلاعاتِ پایه» می‌توانید همین‌جا یکی بسازید.
+  <div class="info-box" style="border-color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+    <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:220px">
+      <img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt="">
+      {% if has_any_categories %}
+      <span>برای این فروشگاه فقط گروه اصلی ثبت شده و هنوز زیرگروهِ قابلِ اتصال به کالا وجود ندارد. در مرحلهٔ ۲ («دسته‌بندی») یک زیرگروه بسازید تا کالا قابل ذخیره شود.</span>
+      {% else %}
+      <span>این فروشگاه هنوز هیچ دسته‌بندی‌ای ندارد — بدونِ دسته‌بندی، کالا قابلِ ذخیره نیست. در مرحلهٔ ۲ («دسته‌بندی») می‌توانید همین‌جا گروه و زیرگروه بسازید.</span>
+      {% endif %}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm btn-primary" @click="tab = 'category'">رفتن به مرحلهٔ دسته‌بندی</button>
+      <a href="{% url 'dashboard:category-list' %}" class="btn btn-sm btn-soft">مدیریت دسته‌بندی‌ها</a>
+    </div>
   </div>
   {% endif %}
 </div>

@@ -43,7 +43,7 @@ instead of reloading the Preview document; Alpine's destroy() clears the timer w
         </div>
         <a class="special-image" href="{% url 'catalog:product-detail' p.slug %}" aria-label="{{ p.name }}">
           {% if p.cover_image %}
-          <img src="{{ p.cover_image.image.url|default:p.cover_image.thumbnail.url }}" data-img-role="product" alt="{{ p.name }}" loading="lazy">
+          <img src="{% if p.cover_image.image %}{{ p.cover_image.image.url }}{% else %}{{ p.cover_image.display_thumbnail_url }}{% endif %}" data-img-role="product" alt="{{ p.name }}" loading="lazy">
           {% else %}
           <span class="product-placeholder"><svg viewBox="0 0 64 64" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0182"><image href="{% premium_icon_url 'RS-0182' %}" x="0" y="0" width="64" height="64"/></svg></span>
           {% endif %}

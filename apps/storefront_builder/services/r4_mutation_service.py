@@ -476,7 +476,7 @@ def _apply_footer_reset_to_baseline(*, draft: StorefrontLayoutVersion, mutation:
         raise R4MutationError(_reset_error_code(exc), payload=reset_error_payload(exc)) from exc
 
 
-def _apply_section_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> None:
+def _apply_section_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> StorefrontSection:
     from ..models import StorefrontPage
 
     section_key = mutation.get("section_key")
@@ -490,7 +490,7 @@ def _apply_section_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> Non
     if page_type not in StorefrontPage.PageType.values:
         raise R4MutationError("invalid_page_type")
     try:
-        section_structure_service.add_section(draft=draft, section_key=section_key, page_type=page_type, resource_key=mutation.get("resource_key", ""))
+        return section_structure_service.add_section(draft=draft, section_key=section_key, page_type=page_type, resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 
@@ -657,7 +657,7 @@ def _apply_container_remove(*, draft: StorefrontLayoutVersion, mutation: dict) -
         raise R4MutationError(exc.code) from exc
 
 
-def _apply_cell_add_section(*, draft: StorefrontLayoutVersion, mutation: dict) -> None:
+def _apply_cell_add_section(*, draft: StorefrontLayoutVersion, mutation: dict) -> StorefrontSection:
     section_key = mutation.get("section_key")
     cell_id = mutation.get("cell_id")
     if not isinstance(section_key, str) or not section_key:
@@ -665,7 +665,7 @@ def _apply_cell_add_section(*, draft: StorefrontLayoutVersion, mutation: dict) -
     if not _is_strict_int(cell_id):
         raise R4MutationError("invalid_cell_id")
     try:
-        section_structure_service.add_section_to_cell(draft=draft, section_key=section_key, cell_id=cell_id)
+        return section_structure_service.add_section_to_cell(draft=draft, section_key=section_key, cell_id=cell_id)
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 
@@ -1709,7 +1709,7 @@ def _mutate_catalog_composition(*, store, draft, mutation):
         layout_service._clone_page_content(inherited, target, include_legacy_media=True)
 
 
-def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict) -> None:
+def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict) -> StorefrontSection | None:
     """The one explicit, server-owned allowlist — no getattr-on-user-input,
     no globals(), no dynamic import, no eval. ``store`` is accepted (not
     used by every mutation type) to keep the dispatcher's signature stable
@@ -1728,8 +1728,7 @@ def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict)
         if key != "" and catalog_resource(store, mutation.get("page_type"), key) is None:
             raise R4MutationError("invalid_composition_target")
     if mutation_type == "section.add":
-        _apply_section_add(draft=draft, mutation=mutation)
-        return
+        return _apply_section_add(draft=draft, mutation=mutation)
     if mutation_type == "section.remove":
         _apply_section_remove(draft=draft, mutation=mutation)
         return
@@ -1761,8 +1760,7 @@ def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict)
         _apply_container_resize(draft=draft, mutation=mutation)
         return
     if mutation_type == "cell.add_section":
-        _apply_cell_add_section(draft=draft, mutation=mutation)
-        return
+        return _apply_cell_add_section(draft=draft, mutation=mutation)
     if mutation_type == "section.move_to_cell":
         _apply_section_move_to_cell(draft=draft, mutation=mutation)
         return
@@ -1870,7 +1868,7 @@ def _lock_active_draft(*, store, base_revision: int | None, expected_draft_id: i
 
 
 @transaction.atomic
-def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
+def apply_mutation(*, store, actor, base_revision: int, mutation: dict, result_metadata: dict | None = None) -> int:
     if not isinstance(mutation, dict):
         raise R4MutationError("invalid_mutation")
 
@@ -1886,7 +1884,7 @@ def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
 
     before_state = edit_history_service.snapshot_draft(draft)
 
-    _dispatch_mutation(store=store, draft=draft, mutation=mutation)
+    created_section = _dispatch_mutation(store=store, draft=draft, mutation=mutation)
 
     # L01 convergence (Phase 2 Task 3): the single edit_revision advance now
     # lives inside edit_history_service.record_change — it advances the
@@ -1902,6 +1900,12 @@ def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
         action_label=_history_label(mutation),
         before_state=before_state,
     )
+    # Capture the identity returned by the exact write while the active
+    # Draft is locked. A post-commit query for "newest" can see a later
+    # concurrent writer's section or a different draft after publish.
+    if result_metadata is not None and created_section is not None:
+        result_metadata["created_section_id"] = created_section.pk
+        result_metadata["created_section_stable_id"] = str(created_section.stable_id)
     return draft.edit_revision
 
 

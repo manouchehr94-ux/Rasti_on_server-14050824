@@ -13,9 +13,9 @@
       {% endif %}
     </div>
     <div class="mini">
-      <picture>
-        {% if banner.mobile_image_url %}<source media="(max-width:680px)" srcset="{{ banner.mobile_image_url }}">{% endif %}
-        {% if banner.desktop_image_url %}<img src="{{ banner.desktop_image_url }}" data-img-role="banner" alt="{{ banner.title|default:'بنر' }}" loading="lazy">{% endif %}
+      <picture data-rm-mode="{{ banner.responsive_mode }}">
+        {% if banner.has_mobile_image and banner.has_desktop_image %}<source media="(max-width:680px)" srcset="{{ banner.mobile_image_url }}">{% endif %}
+        {% if banner.has_any_image %}<img src="{{ banner.effective_desktop_url }}" data-img-role="banner" data-rm-mode="{{ banner.responsive_mode }}" alt="{{ banner.title|default:'بنر' }}" loading="lazy">{% endif %}
       </picture>
     </div>
   </div>

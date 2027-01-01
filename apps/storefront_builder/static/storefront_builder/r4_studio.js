@@ -1877,7 +1877,19 @@
   // happen: a 4xx/5xx must never clear the merchant's form.
   modalRoot.addEventListener('htmx:beforeSwap', function (evt) {
     var d = evt.detail;
-    if (ui.media && d && d.shouldSwap && d.target && d.target.id === 'r4MediaModalSlot') d.target.innerHTML = '';
+    if (ui.media && d && d.target && d.target.id === 'r4MediaModalSlot') {
+      // Q5-02: Allow server-rendered HTTP 409 conflict HTML to swap cleanly into the modal DOM
+      // without retrying or switching drafts, preserving typed values and recovery link.
+      if (d.xhr && d.xhr.status === 409) {
+        var ctype = (d.xhr.getResponseHeader && d.xhr.getResponseHeader('Content-Type')) || '';
+        var body = d.xhr.responseText || '';
+        if (ctype.indexOf('text/html') !== -1 || body.indexOf('data-media-version-conflict') !== -1) {
+          d.shouldSwap = true;
+          d.isError = false;
+        }
+      }
+      if (d.shouldSwap) d.target.innerHTML = '';
+    }
   });
   modalRoot.addEventListener('htmx:afterSwap', function (evt) {
     if (!ui.media || !evt.detail || !evt.detail.target || evt.detail.target.id !== 'r4MediaModalSlot') return;
@@ -1887,21 +1899,39 @@
     ui.media.saving = false;
     var save = modalRoot.querySelector('#r4MediaSave');
     var form = modalRoot.querySelector('#r4MediaForm');
-    if (save) save.disabled = !form;
+    var isConflict = !!(modalRoot.querySelector('[data-media-version-conflict="1"]') || (form && form.hasAttribute('data-media-conflict-readonly')));
+    ui.media.conflict = isConflict;
+    if (save) {
+      save.disabled = !form || isConflict;
+      if (isConflict) save.setAttribute('aria-disabled', 'true');
+      else save.removeAttribute('aria-disabled');
+    }
     mediaStatus('');
+    if (isConflict) {
+      var freshLink = modalRoot.querySelector('[data-media-conflict-fresh-link="1"]');
+      if (freshLink) { freshLink.focus({ preventScroll: true }); return; }
+    }
     // First load, and after a failed save re-renders the form: put focus on the
     // active tab (the server already activated the first invalid field's tab).
     var tab = modalRoot.querySelector('[role="tab"][aria-selected="true"]') || modalRoot.querySelector('[role="tab"]');
     if (tab) tab.focus({ preventScroll: true });
   });
   modalRoot.addEventListener('htmx:beforeRequest', function (evt) {
-    if (ui.media && evt.detail && evt.detail.elt && evt.detail.elt.id === 'r4MediaForm') { ui.media.saving = true; mediaStatus(''); }
+    if (ui.media && evt.detail && evt.detail.elt && evt.detail.elt.id === 'r4MediaForm') {
+      if (ui.media.conflict || evt.detail.elt.hasAttribute('data-media-conflict-readonly')) {
+        evt.preventDefault();
+        return;
+      }
+      ui.media.saving = true;
+      mediaStatus('');
+    }
   });
   modalRoot.addEventListener('htmx:afterRequest', function (evt) {
     if (ui.media && evt.detail && evt.detail.elt && evt.detail.elt.id === 'r4MediaForm') ui.media.saving = false;
   });
-  function mediaRequestFailed() {
+  function mediaRequestFailed(evt) {
     if (!ui.media) return;
+    if (evt && evt.detail && evt.detail.xhr && evt.detail.xhr.status === 409 && ui.media.conflict) return;
     ui.media.saving = false;
     var slot = mediaSlot();
     if (slot && !slot.querySelector('#r4MediaForm')) slot.innerHTML = '';
@@ -2065,6 +2095,13 @@
     if (R4.refreshPreview) R4.refreshPreview();
     scheduleStatusRefresh();
     renderChrome();
+  });
+  // RS-HERO-002: Live hero slide updates apply directly to the storefront
+  // without marking the versioned design Draft dirty; refresh preview and let
+  // the server status projection confirm whether design changes exist.
+  root.addEventListener('r4:live-media-changed', function () {
+    if (R4.refreshPreview) R4.refreshPreview();
+    scheduleStatusRefresh();
   });
 
   // ---- initial state -----------------------------------------------------

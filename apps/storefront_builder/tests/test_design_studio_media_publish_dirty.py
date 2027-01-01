@@ -78,12 +78,15 @@ class MediaOnlyAddMarksDraftChangedTests(_PublishedAndFreshDraftCase):
     (no section/settings mutation at all) must flip ``draft_changed``."""
 
     def test_media_only_hero_slide_add_marks_draft_changed(self):
+        # RS-HERO-002: HeroSlides are live content, so adding a HeroSlide does
+        # NOT mark the design Draft dirty (PromotionalBanner/StoryRailItem remain
+        # versioned and are verified in AllMediaFamiliesFingerprintCoverageTests).
         self.assertFalse(self._draft_changed())
         HeroSlide.objects.create(
             store=self.store, section=self.section, title="اسلاید جدید",
             desktop_image=_img(),
         )
-        self.assertTrue(self._draft_changed())
+        self.assertFalse(self._draft_changed())
 
 
 class CloneEqualityTests(R4MutationApiTestCase):
@@ -91,9 +94,11 @@ class CloneEqualityTests(R4MutationApiTestCase):
     source, even though every media row got a brand new pk."""
 
     def test_unchanged_clone_matches_fingerprint_despite_different_pks(self):
+        # RS-HERO-002: PromotionalBanner remains versioned & cloned per version.
+        banner_sec = StorefrontSection.objects.create(version=self.draft, section_key="multi_banner", order=1)
         asset = MediaAsset.objects.create(store=self.store, image=_img())
-        HeroSlide.objects.create(
-            store=self.store, section=self.section, title="ثابت",
+        PromotionalBanner.objects.create(
+            store=self.store, section=banner_sec, title="ثابت",
             desktop_image=_img(), desktop_asset=asset,
         )
         svc.publish(self.store)
@@ -103,38 +108,36 @@ class CloneEqualityTests(R4MutationApiTestCase):
 
         self.assertEqual(draft.compute_fingerprint(), published.compute_fingerprint())
 
-        draft_section = draft.sections.get(section_key="hero_banner")
-        published_section = published.sections.get(section_key="hero_banner")
-        draft_slide = HeroSlide.objects.get(section=draft_section)
-        published_slide = HeroSlide.objects.get(section=published_section)
-        self.assertNotEqual(draft_slide.pk, published_slide.pk)
-        self.assertEqual(draft_slide.desktop_asset_id, published_slide.desktop_asset_id)
+        draft_section = draft.sections.get(section_key="multi_banner")
+        published_section = published.sections.get(section_key="multi_banner")
+        draft_banner = PromotionalBanner.objects.get(section=draft_section)
+        published_banner = PromotionalBanner.objects.get(section=published_section)
+        self.assertNotEqual(draft_banner.pk, published_banner.pk)
+        self.assertEqual(draft_banner.desktop_asset_id, published_banner.desktop_asset_id)
 
 
 # ---------------------------------------------------------------- C / D / E — mutations
 
 
 class _ExistingSlideCase(_PublishedAndFreshDraftCase):
-    """A Draft cloned from a Published version that already has one
-    HeroSlide — the fixture every "edit an existing placement" case needs."""
+    """A Draft cloned from a Published version that already has one versioned
+    PromotionalBanner (RS-HERO-002 decoupled HeroSlides into live content, while
+    PromotionalBanner/StoryRailItem preserve the full versioned dirty-state contract)."""
 
     def setUp(self):
         super().setUp()
-        # Re-publish once more with a slide already present, then reopen a
-        # fresh (unchanged) Draft — mirrors the real merchant lifecycle
-        # (edit an already-published slide) rather than editing something
-        # that only ever existed in this Draft.
+        banner_sec = StorefrontSection.objects.create(version=self.draft, section_key="multi_banner", order=1)
         asset = MediaAsset.objects.create(store=self.store, image=_img())
-        HeroSlide.objects.create(
-            store=self.store, section=self.section, title="اولیه",
+        PromotionalBanner.objects.create(
+            store=self.store, section=banner_sec, title="اولیه",
             desktop_image=_img(), desktop_asset=asset,
         )
         svc.publish(self.store)
         self.layout.refresh_from_db()
         self.published = self.layout.published_version
         self.draft = svc.get_or_create_draft(self.store)
-        self.section = self.draft.sections.get(section_key="hero_banner")
-        self.slide = HeroSlide.objects.get(section=self.section)
+        self.section = self.draft.sections.get(section_key="multi_banner")
+        self.slide = PromotionalBanner.objects.get(section=self.section)
 
 
 class MediaOnlyEditMarksDraftChangedTests(_ExistingSlideCase):
@@ -175,26 +178,22 @@ class ToggleReorderDeleteMarkDraftChangedTests(_ExistingSlideCase):
         # all (its own, pre-existing, unrelated limitation); this test
         # needs BOTH slides to actually survive the republish/reclone below
         # to isolate a pure reorder.
-        second = HeroSlide.objects.create(
+        second = PromotionalBanner.objects.create(
             store=self.store, section=self.section, title="دوم",
             desktop_image=_img(), desktop_asset=MediaAsset.objects.create(store=self.store, image=_img()),
             display_order=1,
         )
-        # The second slide's own addition already dirties the Draft — reset
-        # the baseline to "just these two slides, in this order" before
-        # testing that a pure REORDER (no add/remove) is independently
-        # detected too.
         svc.publish(self.store)
         self.layout.refresh_from_db()
         self.published = self.layout.published_version
         self.draft = svc.get_or_create_draft(self.store)
-        self.section = self.draft.sections.get(section_key="hero_banner")
-        slides = list(HeroSlide.objects.filter(section=self.section).order_by("display_order", "id"))
+        self.section = self.draft.sections.get(section_key="multi_banner")
+        slides = list(PromotionalBanner.objects.filter(section=self.section).order_by("display_order", "id"))
         self.assertFalse(self._draft_changed())
 
         a, b = slides[0], slides[1]
         a.display_order, b.display_order = b.display_order, a.display_order
-        HeroSlide.objects.bulk_update([a, b], ["display_order"])
+        PromotionalBanner.objects.bulk_update([a, b], ["display_order"])
         self.assertTrue(self._draft_changed())
 
     def test_delete_marks_draft_changed(self):
@@ -529,7 +528,7 @@ class IdenticalEditDoesNotMarkDraftChangedTests(_ExistingSlideCase):
         response = self.client.post(
             reverse(
                 "dashboard:storefront-builder-section-media-edit",
-                kwargs={"pk": self.section.pk, "kind": "hero-slides", "item_pk": self.slide.pk},
+                kwargs={"pk": self.section.pk, "kind": "banners", "item_pk": self.slide.pk},
             ),
             data={"title": self.slide.title, "is_active": "on"},
             HTTP_HX_REQUEST="true", HTTP_HX_R4_INLINE="1",
@@ -553,7 +552,7 @@ class IdenticalEditDoesNotMarkDraftChangedTests(_ExistingSlideCase):
         self.client.post(
             reverse(
                 "dashboard:storefront-builder-section-media-edit",
-                kwargs={"pk": self.section.pk, "kind": "hero-slides", "item_pk": self.slide.pk},
+                kwargs={"pk": self.section.pk, "kind": "banners", "item_pk": self.slide.pk},
             ),
             data={"title": self.slide.title, "is_active": "on"},
             HTTP_HX_REQUEST="true", HTTP_HX_R4_INLINE="1",
@@ -561,7 +560,7 @@ class IdenticalEditDoesNotMarkDraftChangedTests(_ExistingSlideCase):
         response = self.client.post(
             reverse(
                 "dashboard:storefront-builder-section-media-edit",
-                kwargs={"pk": self.section.pk, "kind": "hero-slides", "item_pk": self.slide.pk},
+                kwargs={"pk": self.section.pk, "kind": "banners", "item_pk": self.slide.pk},
             ),
             data={"title": "عنوانِ واقعاً تغییریافته", "is_active": "on"},
             HTTP_HX_REQUEST="true", HTTP_HX_R4_INLINE="1",
@@ -695,9 +694,10 @@ class MoveSemanticNoOpTests(R4MutationApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("HX-Trigger", response.headers)
+        from apps.storefront_builder.services import live_hero_service
         after_sequence = [
             placement_semantic_payload(row, related_name)
-            for row in HeroSlide.objects.filter(section=self.section).order_by("display_order", "id")
+            for row in live_hero_service.list_managed_hero_slides(self.store, self.section)
         ]
         self.assertEqual(after_sequence, before_sequence)
 
@@ -724,7 +724,8 @@ class MoveSemanticNoOpTests(R4MutationApiTestCase):
         b.refresh_from_db()
         self.assertEqual(b.display_order, 0)
         self.assertEqual(a.display_order, 1)
-        self.assertNotEqual(self.draft.compute_fingerprint(), fp_before)
+        # RS-HERO-002: HeroSlide order is live content and does not mutate design fingerprint.
+        self.assertEqual(self.draft.compute_fingerprint(), fp_before)
 
 
 class MediaFingerprintQueryRegressionTests(R4MutationApiTestCase):

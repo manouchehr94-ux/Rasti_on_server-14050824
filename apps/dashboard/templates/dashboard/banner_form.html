@@ -3,18 +3,51 @@
 {% block title %}{% if banner %}ویرایش{% else %}افزودن{% endif %} بنر{% endblock %}
 {% block page_title %}{% if banner %}ویرایش بنر{% else %}بنر جدید{% endif %}{% endblock %}
 {% block content %}
-<form method="post" enctype="multipart/form-data" class="card" style="max-width:800px">
+<form method="post" enctype="multipart/form-data" class="card" style="max-width:860px">
   {% csrf_token %}
   <div class="card-body">
     <div class="form-row">
       <div class="form-group"><label>عنوان</label><input class="inp" name="title" value="{{ banner.title|default:'' }}"></div>
       <div class="form-group"><label>توضیحات</label><input class="inp" name="description" value="{{ banner.description|default:'' }}"></div>
     </div>
-    <div class="form-row">
-      <div class="form-group"><label>تصویر دسکتاپ{% if not banner %} (الزامی){% endif %}</label><input class="inp" type="file" name="desktop_image" accept=".png,.jpg,.jpeg,.webp"></div>
-      {% image_guide "banner_desktop" "desktop_image" %}
-      <div class="form-group"><label>تصویر موبایل</label><input class="inp" type="file" name="mobile_image" accept=".png,.jpg,.jpeg,.webp">{% if banner.mobile_image %}<label><input type="checkbox" name="remove_mobile"> حذف</label>{% endif %}</div>
-      {% image_guide "banner_mobile" "mobile_image" %}
+    <div class="rm-dual" data-rm-dual-uploader>
+      <p class="rm-shared-note">
+        اگر فقط یک تصویر انتخاب کنید، همان تصویر به‌صورت خودکار برای هر دو دستگاه استفاده می‌شود.{% if not banner %} <strong>بارگذاری حداقل یک تصویر کافی است.</strong>{% endif %}
+      </p>
+      <div class="rm-cards">
+        <div class="form-group rm-card" data-rm-card="desktop">
+          <label class="rm-card-head" for="id_desktop_image">
+            <span class="rm-device-icon" aria-hidden="true">🖥</span>
+            <span>تصویر دسکتاپ</span>
+          </label>
+          {% if banner and banner.desktop_image_url %}
+          <div class="rm-current-wrap">
+            <img src="{{ banner.desktop_image_url }}" alt="تصویر دسکتاپ فعلی">
+            <label class="rm-remove-label"><input type="checkbox" name="remove_desktop"> حذف تصویر دسکتاپ</label>
+          </div>
+          {% endif %}
+          <input class="inp" id="id_desktop_image" type="file" name="desktop_image" accept=".png,.jpg,.jpeg,.webp">
+          {% image_guide "banner_desktop" "desktop_image" "" "1" %}
+        </div>
+        <div class="form-group rm-card" data-rm-card="mobile">
+          <label class="rm-card-head" for="id_mobile_image">
+            <span class="rm-device-icon" aria-hidden="true">📱</span>
+            <span>تصویر موبایل</span>
+          </label>
+          {% if banner and banner.mobile_image_url %}
+          <div class="rm-current-wrap">
+            <img src="{{ banner.mobile_image_url }}" alt="تصویر موبایل فعلی">
+            <label class="rm-remove-label"><input type="checkbox" name="remove_mobile"> حذف تصویر موبایل</label>
+          </div>
+          {% endif %}
+          <input class="inp" id="id_mobile_image" type="file" name="mobile_image" accept=".png,.jpg,.jpeg,.webp">
+          {% image_guide "banner_mobile" "mobile_image" "" "1" %}
+        </div>
+      </div>
+      <p class="rm-shared-limits">
+        <span>فرمت‌های مجاز: JPG، PNG، WebP</span>
+        <span>حداکثر حجم هر تصویر: ۵ مگابایت</span>
+      </p>
     </div>
     <div class="form-row">
       <div class="form-group"><label><input type="checkbox" name="show_button" {% if banner.show_button %}checked{% endif %}> نمایش دکمه</label></div>

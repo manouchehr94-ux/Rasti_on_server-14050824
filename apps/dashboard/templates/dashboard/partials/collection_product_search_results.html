@@ -5,7 +5,7 @@
     <input type="checkbox" name="product_ids" value="{{ product.pk }}" data-product-name="{{ product.name }}" form="collectionProductAddForm"
            {% if product.pk in existing_ids %}disabled{% endif %}>
     <span class="thumb thumb-fit" style="width:26px;height:26px;flex-shrink:0;background:var(--primary-soft);border-radius:6px;overflow:hidden">
-      {% if product.cover_image %}<img src="{{ product.cover_image.thumbnail.url|default:product.cover_image.image.url }}" alt="" style="object-fit:contain">{% endif %}
+      {% if product.cover_image %}<img src="{{ product.cover_image.display_thumbnail_url }}" alt="" style="object-fit:contain">{% endif %}
     </span>
     <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">{{ product.name }}</span>
     <span style="font-size:11px;color:var(--muted)" dir="ltr">{{ product.sku }}</span>

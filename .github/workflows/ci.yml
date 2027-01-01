@@ -1004,10 +1004,25 @@ jobs:
           git cat-file -e "$CANDIDATE_SHA^{commit}"
           python deploy/release/selftest/real_app_selftest.py
 
+  windows-native:
+    name: Native Windows PowerShell QA
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TEST_REF }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Verify native PowerShell 5.1 transport
+        run: python -m unittest tools.qa.test_native_windows_powershell -v
+
   policy-gate:
     name: CI Policy Gate
     if: ${{ always() }}
-    needs: [policy, source-inputs, dependencies, static, tests-fast, tests-tenant, tests-postgres, migrations, deploy-rehearsal]
+    needs: [policy, source-inputs, dependencies, static, tests-fast, tests-tenant, tests-postgres, migrations, deploy-rehearsal, windows-native]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1016,6 +1031,9 @@ jobs:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Require native Windows success
+        if: ${{ needs.windows-native.result != 'success' }}
+        run: exit 1
       - name: Verify all expected job outcomes
         env:
           CI_ROUTE: ${{ needs.policy.outputs.route }}

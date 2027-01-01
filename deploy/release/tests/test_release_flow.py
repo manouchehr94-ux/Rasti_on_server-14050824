@@ -292,6 +292,140 @@ class RollbackCommandTests(SandboxTestCase):
         ok = self.sbx.release("rollback", "--to", "previous", "--unsafe-ack", "I-UNDERSTAND-THE-DATABASE-MAY-NOT-MATCH-THE-OLD-CODE")
         self.assertEqual(ok.returncode, 0)
 
+    def test_rollback_blocked_by_responsive_media_guard_when_mobile_only_exists(self):
+        """RM-F04: Downgrading from a Responsive Media release to a pre-unification release is blocked
+        before switching symlinks whenever mobile_only records exist, and succeeds once none exist."""
+        legacy = self.current()
+        rid = self.deploy(extra_files={"apps/storefront_builder/responsive_media.py": "# unified rm\n"})
+        self.assertServing(rid)
+
+        # Simulate a mobile_only HeroSlide in the database
+        db = self.sbx.db_state()
+        db["mobile_only_blockers"] = [{"model": "HeroSlide", "id": 101, "mode": "mobile_only"}]
+        self.sbx.db.write_text(json.dumps(db))
+        restarts_before = self.sbx.restarts()
+
+        blocked = self.sbx.release("rollback", "--to", "previous")
+        self.assertEqual(blocked.returncode, C.EXIT_POLICY, blocked.stdout + blocked.stderr)
+        self.assertIn("responsive media rollback guard blocked", blocked.stdout)
+        # Old release must NEVER be activated and no service restart may occur
+        self.assertServing(rid)
+        self.assertEqual(self.sbx.restarts(), restarts_before)
+
+        # Once blockers are resolved, rollback proceeds cleanly
+        db["mobile_only_blockers"] = []
+        self.sbx.db.write_text(json.dumps(db))
+        ok = self.sbx.release("rollback", "--to", "previous")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertServing(legacy)
+
+    def test_rollback_toctou_concurrent_mobile_only_write_restores_compatible_release(self):
+        """CLOSE-01: If a mobile_only record is written AFTER pre-check passes and BEFORE restart
+        completes, post-check detects the incompatibility, IMMEDIATELY restores and verifies the
+        compatible Responsive Media release (leaving neither current link nor serving process on
+        legacy), records an incident, exits with EXIT_NEEDS_HUMAN, and preserves all DB data."""
+        import threading
+        import time
+
+        legacy = self.current()
+        rid = self.deploy(extra_files={"apps/storefront_builder/responsive_media.py": "# unified rm\n"})
+        self.assertServing(rid)
+        before_fp = self.sbx.data_fingerprint()
+
+        # Delay restart so we can deterministically inject a mobile_only write right after
+        # current symlink flips to legacy and before restart completes.
+        self.sbx.set_flags(restart_delay=0.8)
+        injected = {"done": False}
+        blocker = {"model": "HeroSlide", "id": 777, "mode": "mobile_only"}
+
+        def inject_during_switch():
+            deadline = time.time() + 15.0
+            cur_link = self.sbx.base / "current"
+            while time.time() < deadline:
+                try:
+                    if os.path.basename(os.readlink(str(cur_link))) == legacy:
+                        db = self.sbx.db_state()
+                        db["mobile_only_blockers"] = [blocker]
+                        self.sbx.db.write_text(json.dumps(db))
+                        injected["done"] = True
+                        # Remove delay so the recovery restart completes promptly
+                        self.sbx.set_flags(restart_delay=0.0)
+                        return
+                except OSError:
+                    pass
+                time.sleep(0.02)
+
+        t = threading.Thread(target=inject_during_switch, daemon=True)
+        t.start()
+        proc = self.sbx.release("rollback", "--to", "previous")
+        t.join(timeout=10.0)
+
+        self.assertTrue(injected["done"], "Failed to inject concurrent mobile_only write during rollback window")
+        self.assertEqual(proc.returncode, C.EXIT_NEEDS_HUMAN, proc.stdout + proc.stderr)
+        st = self.sbx.status()
+        # Compatible RM release MUST be restored on symlink, serving process, AND active state
+        self.assertEqual(st["current"], rid, "current symlink must be restored to compatible release, not legacy")
+        self.assertServing(rid)
+        self.assertEqual(st["active"]["current"], rid, "active state must remain on compatible release")
+        self.assertIsNotNone(st["incident"], "incident must be raised for concurrent write during rollback")
+        self.assertIsNone(st["in_progress"], "in_progress marker must be cleared")
+        # Zero data loss or mutation
+        self.assertEqual(self.sbx.db_state()["mobile_only_blockers"], [blocker])
+        self.assertEqual(self.sbx.data_fingerprint(), before_fp)
+
+    def test_failed_activation_auto_rollback_blocked_when_mobile_only_exists(self):
+        """CLOSE-01: handle_failure automatic rollback must also respect the responsive media guard."""
+        legacy = self.current()
+        # Stage a broken RM release that will fail verify_release and enter handle_failure
+        rid, _ = self.sbx.make_and_stage(
+            broken=True,
+            extra_files={"apps/storefront_builder/responsive_media.py": "# unified rm\n"},
+        )
+        db = self.sbx.db_state()
+        db["mobile_only_blockers"] = [{"model": "PromotionalBanner", "id": 888, "mode": "mobile_only"}]
+        self.sbx.db.write_text(json.dumps(db))
+
+        proc = self.sbx.activate(rid)
+        self.assertEqual(proc.returncode, C.EXIT_NEEDS_HUMAN, proc.stdout + proc.stderr)
+        st = self.sbx.status()
+        # Must NOT roll back to incompatible legacy release
+        self.assertNotEqual(st["current"], legacy)
+        self.assertIsNotNone(st["incident"])
+        self.assertEqual(len(self.sbx.db_state()["mobile_only_blockers"]), 1)
+
+    def test_rollback_blocked_by_live_hero_barrier_even_when_no_mobile_only_exists(self):
+        """Unified AND fail-closed policy: downgrading from a release with HeroSlideContentSet live-hero engine
+        to a pre-live-hero release is ALWAYS blocked, even when zero mobile_only records exist."""
+        rid = self.deploy(extra_files={
+            "apps/storefront_builder/responsive_media.py": "# unified rm\n",
+            "apps/storefront_builder/services/live_hero_service.py": "# live hero\n",
+        })
+        self.assertServing(rid)
+        restarts_before = self.sbx.restarts()
+
+        blocked = self.sbx.release("rollback", "--to", "previous")
+        self.assertEqual(blocked.returncode, C.EXIT_POLICY, blocked.stdout + blocked.stderr)
+        self.assertIn("live-hero rollback barrier blocked", blocked.stdout)
+        self.assertServing(rid)
+        self.assertEqual(self.sbx.restarts(), restarts_before)
+
+    def test_failed_activation_auto_rollback_blocked_by_live_hero_barrier(self):
+        """Unified AND fail-closed policy: automatic rollback in handle_failure is blocked when
+        downgrading across the irreversible HeroSlideContentSet barrier."""
+        legacy = self.current()
+        rid, _ = self.sbx.make_and_stage(
+            broken=True,
+            extra_files={
+                "apps/storefront_builder/responsive_media.py": "# unified rm\n",
+                "apps/storefront_builder/services/live_hero_service.py": "# live hero\n",
+            },
+        )
+        proc = self.sbx.activate(rid)
+        self.assertEqual(proc.returncode, C.EXIT_NEEDS_HUMAN, proc.stdout + proc.stderr)
+        st = self.sbx.status()
+        self.assertNotEqual(st["current"], legacy)
+        self.assertIsNotNone(st["incident"])
+
     def test_rollback_without_a_target_is_refused(self):
         proc = self.sbx.release("rollback", "--to", "previous")
         self.assertEqual(proc.returncode, C.EXIT_POLICY)

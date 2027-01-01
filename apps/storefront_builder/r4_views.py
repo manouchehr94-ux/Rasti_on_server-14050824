@@ -1310,11 +1310,14 @@ def storefront_r4_mutation(request):
     if not isinstance(mutation_type, str) or not mutation_type:
         return JsonResponse({"ok": False, "code": "invalid_mutation_type"}, status=400)
 
+    result_metadata = {}
+
     try:
         if mutation_type == "appearance.template.apply":
             r4_mutation_service.ensure_template_selectable(store=store, template_key=mutation.get("template_key"))
         new_revision = r4_mutation_service.apply_mutation(
             store=store, actor=request.user, base_revision=base_revision, mutation=mutation,
+            result_metadata=result_metadata,
         )
     except r4_mutation_service.R4StaleRevision as exc:
         error = {"ok": False, "code": "stale_revision", "current_revision": exc.current_revision}
@@ -1325,6 +1328,7 @@ def storefront_r4_mutation(request):
         return JsonResponse(r4_mutation_service.error_response_body(exc), status=400)
 
     response = {"ok": True, "new_revision": new_revision, "mutation_type": mutation_type}
+    response.update(result_metadata)
     # Partial refresh: an accepted section/container settings write returns the canonical server-rendered fragment of the
     # affected region (the Studio swaps only that region). Any problem -> no fragment -> the Studio falls back to the
     # atomic full-frame refresh; the mutation itself is already committed and is never failed by a render problem.
@@ -1710,9 +1714,14 @@ def storefront_r4_section_inspector(request, pk):
         # CRUD reswap happen through the existing media endpoints via htmx,
         # staying inside R4.
         media_config = media_views.media_config_for_kind(media_kind, section.section_key)
-        media_items = list(
-            media_config["model"].objects.filter(section=section).order_by("display_order", "id")
-        )
+        if media_kind == "hero-slides":
+            from .services import live_hero_service
+
+            media_items = list(live_hero_service.list_managed_hero_slides(store, section))
+        else:
+            media_items = list(
+                media_config["model"].objects.filter(section=section).order_by("display_order", "id")
+            )
     else:
         media_label_plural = None
 
@@ -1727,7 +1736,11 @@ def storefront_r4_section_inspector(request, pk):
         if media_manage_url is None:
             raise Http404
         if request.GET.get("format") == "v4":
-            return JsonResponse({"label": definition.label_fa, "fields": [], "media_url": media_manage_url})
+            v4_media_url = reverse(
+                "dashboard:storefront-builder-section-media-list-stable",
+                kwargs={"stable_id": section.stable_id, "kind": media_kind},
+            )
+            return JsonResponse({"label": definition.label_fa, "fields": [], "media_url": v4_media_url})
         return render(
             request,
             "dashboard/storefront_builder/r4/partials/section_inspector_media_only.html",
@@ -1838,7 +1851,14 @@ def storefront_r4_section_inspector(request, pk):
                 for field in fields
                 if field.field_type != "resource_source"
             ] + source_fields,
-            "media_url": media_manage_url,
+            "media_url": (
+                reverse(
+                    "dashboard:storefront-builder-section-media-list-stable",
+                    kwargs={"stable_id": section.stable_id, "kind": media_kind},
+                )
+                if media_kind is not None
+                else None
+            ),
         })
 
     # R4 Task 7 — the Inspector needs to show what an appearance_override

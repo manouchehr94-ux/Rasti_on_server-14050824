@@ -308,6 +308,8 @@ def duplicate_section(*, draft, section_id: int) -> StorefrontSection:
         # across versions.
     )
     layout_service._clone_section_scoped_media(section, new_section)
+    from . import live_hero_service
+    live_hero_service.clone_live_hero_content_for_duplicate(section, new_section)
 
     if cell is None:
         # Unreachable in practice — ensure_page_containers above guarantees
@@ -791,6 +793,8 @@ def _copy_section(source: StorefrontSection, page) -> StorefrontSection:
         settings=copy.deepcopy(source.settings or {}),
     )
     layout_service._clone_section_scoped_media(source, new_section)
+    from . import live_hero_service
+    live_hero_service.clone_live_hero_content_for_duplicate(source, new_section)
     return new_section
 
 

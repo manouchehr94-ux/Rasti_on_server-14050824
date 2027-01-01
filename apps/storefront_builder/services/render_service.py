@@ -87,32 +87,15 @@ _DESTINATION_SELECT_RELATED = (
 
 
 def _scoped_hero_slides(store, section):
-    """اسلایدهای *مخصوصِ همین نمونه* section (اگر مرچنت از داخل سازنده
-    بصری برایِ آن اسلاید اضافه کرده) — اگر این section هیچ اسلایدِ
-    اختصاصی نداشت، به اسلایدهای سراسریِ فروشگاه (section=None، رفتارِ
-    قدیمیِ پیش از این چکپوینت) برمی‌گردد. این دقیقاً همان مکانیزمی است که
-    اجازه می‌دهد دو نمونه‌ی اسلایدر مستقل (با اسلایدهای متفاوت) وجود
-    داشته باشند، بدون این‌که فروشگاه‌های قدیمی که هرگز این ویژگی را لمس
-    نکرده‌اند رفتارشان تغییر کند."""
-    # ARCH-02 — media contract. A section renders (1) its OWN active scoped rows,
-    # else (2) the store's shared default media (``section IS NULL``, the
-    # template-independent pool the R4 media manager shows as "default media").
-    # Nothing else: an unsaved (``pk=None``) candidate-preview section has no
-    # scoped rows by definition and goes straight to (2) — which is exactly what a
-    # real Apply produces (a freshly created section owns no rows), so a
-    # candidate preview can never differ from the applied result. The former
-    # "borrow rows from any same-key section of the Draft/Published version" tier
-    # was removed: it matched Draft AND Published copies of the same Placement
-    # and rendered every slide twice, and it showed media the Apply would not.
-    if section.pk is not None:
-        scoped = HeroSlide.objects.filter(section=section, is_active=True).select_related(
-            *_DESTINATION_SELECT_RELATED,
-        ).order_by("display_order", "id")
-        if scoped.exists():
-            return scoped
-    return HeroSlide.objects.filter(store=store, section__isnull=True, is_active=True).select_related(
-        *_DESTINATION_SELECT_RELATED,
-    ).order_by("display_order", "id")
+    """RS-HERO-002 — Canonical live hero slide resolution.
+
+    Delegates to ``live_hero_service.resolve_live_hero_slides`` so public
+    storefront rendering, Draft preview, and media management share ONE
+    canonical contract keyed by ``(store, page_type, resource_key, stable_id)``.
+    """
+    from . import live_hero_service
+
+    return live_hero_service.resolve_live_hero_slides(store, section)
 
 
 def _hero_banner_context(store, section):
@@ -204,6 +187,10 @@ def _category_grid_context(store, section):
             store, (section.settings or {}).get("category_source", "top_level"),
         )
     settings = {**default_category_grid_settings(), **(section.settings or {})}
+    from .. import image_display as _image_display
+    _tile_visual = _image_display.resolve_category_tile_visual(settings)
+    settings["tile_visual_mode"] = _tile_visual["tile_visual_mode"]
+    settings["tile_shows_photo"] = _tile_visual["shows_photo"]
     try:
         item_limit = max(2, min(12, int(settings.get("item_limit", 12))))
     except (TypeError, ValueError):

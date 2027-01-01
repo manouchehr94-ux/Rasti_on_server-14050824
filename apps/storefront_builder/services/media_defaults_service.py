@@ -70,14 +70,36 @@ def _store_id_of(section) -> int:
 
 def _store_default_rows(model, store_id):
     """EXACTLY the fallback query the renderer uses (see ``render_service``)."""
-    return model.objects.filter(
-        store_id=store_id, section__isnull=True, is_active=True,
-    ).order_by("display_order", "id")
+    filters = {"store_id": store_id, "section__isnull": True, "is_active": True}
+    if any(f.name == "content_set" for f in model._meta.fields):
+        filters["content_set__isnull"] = True
+    return model.objects.filter(**filters).order_by("display_order", "id")
 
 
 def default_media_state(section, model) -> DefaultMediaState:
     if section is None or section.pk is None:
         return DefaultMediaState()
+    if any(f.name == "content_set" for f in model._meta.fields):
+        from . import live_hero_service
+
+        store = section.page.version.layout.store
+        content_set = live_hero_service.get_content_set(store, section)
+        if content_set is not None:
+            if content_set.is_customized:
+                # Explicit empty/customized override: never fall back to store-wide defaults.
+                return DefaultMediaState()
+            if model.objects.filter(store=store, content_set=content_set, is_active=True).exists():
+                return DefaultMediaState()
+            items = list(_store_default_rows(model, _store_id_of(section)))
+            if not items:
+                return DefaultMediaState()
+            return DefaultMediaState(
+                in_effect=True,
+                items=items,
+                all_inactive=model.objects.filter(store=store, content_set=content_set).exists(),
+            )
+        if live_hero_service.resolve_live_hero_slides(store, section, include_inactive=True).filter(is_active=True).exists():
+            return DefaultMediaState()
     if model.objects.filter(section=section, is_active=True).exists():
         return DefaultMediaState()
     items = list(_store_default_rows(model, _store_id_of(section)))

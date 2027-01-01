@@ -13,7 +13,7 @@ Nothing here touches a file or a setting."""
 
 from __future__ import annotations
 
-from . import design_block, section_registry
+from . import design_block, image_display, section_registry
 
 SQUARE, PORTRAIT, LANDSCAPE = "square", "portrait", "landscape"
 
@@ -43,7 +43,7 @@ _CATEGORY_RECT = {"chocolate_badges": (124, 98), "image_strip": (3, 2), "atelier
 #: hero / banner frames: (label, ratio, approx)
 HERO_DESKTOP = (1053, 420)
 HERO_TABLET = (16, 7)
-HERO_PHONE = (13, 10)
+HERO_PHONE = (6, 5)
 HERO_POSTER = (1.89, 1)
 
 
@@ -51,12 +51,15 @@ def _num(value) -> float:
     return round(float(value), 4)
 
 
-def _frame(label, ratio, *, shape="rect", fit="contain", pos="center", zoom=1.0, approx=False, section=None, can=(False, False, False), note=""):
+def _frame(label, ratio, *, shape="rect", fit="contain", pos="center", zoom=1.0, approx=False, section=None, can=(False, False, False), note="", breakpoint=None):
     w, h = ratio
-    return {
+    out = {
         "label": label, "ratio": _num(w / h), "w": w, "h": h, "shape": shape, "fit": fit, "pos": pos, "zoom": zoom, "approx": approx,
         "section": section or "", "can_fit": can[0], "can_pos": can[1], "can_zoom": can[2], "note": note,
     }
+    if breakpoint:
+        out["breakpoint"] = breakpoint
+    return out
 
 
 def card_ratio(card_style, card_ratio_setting) -> tuple:
@@ -125,7 +128,7 @@ def _merge(frames: list[dict]) -> list[dict]:
     """Frames that look identical (ratio, shape, fit, focal, zoom) are shown once, with every section that uses them."""
     merged: dict[tuple, dict] = {}
     for fr in frames:
-        key = (fr["ratio"], fr["shape"], fr["fit"], fr["pos"], fr["zoom"], fr["approx"], fr["label"] if not fr["section"] else "")
+        key = (fr["ratio"], fr["shape"], fr["fit"], fr["pos"], fr["zoom"], fr["approx"], fr.get("fit_explicit", False), fr.get("preview_layout"), fr.get("breakpoint") or "", fr["label"] if not fr["section"] else "")
         if key in merged:
             names = merged[key].setdefault("sections", [])
             if fr["section"] and fr["section"] not in names:
@@ -174,7 +177,10 @@ def _category_frames(sections):
         if s.section_key != "category_grid":
             continue
         settings = s.settings if isinstance(s.settings, dict) else {}
-        mode = str(settings.get("display_mode") or "grid")
+        visual = image_display.resolve_category_tile_visual(settings)
+        if not visual["shows_photo"]:
+            continue
+        mode = visual["display_mode"]
         design = _design_of(s)
         if design.get("image_ratio") in _DESIGN_RATIO:
             ratio, shape, approx = _DESIGN_RATIO[design["image_ratio"]], "rect", False
@@ -186,8 +192,7 @@ def _category_frames(sections):
             ratio, shape, approx = _CATEGORY_RECT[mode], "rect", True
         else:
             ratio, shape, approx = (3, 2), "rect", True
-        default_fit = "contain" if mode in ("circular", "grey_circles", "icon_tiles", "grid", "carousel", "image_strip", "gradient_tiles") else "cover"
-        frames.append(_frame("کاشی دسته‌بندی", ratio, shape=shape, fit=_design_fit(design, default_fit), pos=_design_pos(design), zoom=_design_zoom(design),
+        frames.append(_frame("کاشی دسته‌بندی", ratio, shape=shape, fit=visual["effective_fit"], pos=_design_pos(design), zoom=_design_zoom(design),
                              section=_section_label(s), can=_caps(s.section_key), approx=approx,
                              note="دایره‌ای: گوشه‌ها بریده می‌شود؛ سوژه را در مرکز نگه دارید" if shape == "circle" else ""))
     return frames
@@ -225,35 +230,253 @@ def _journal_frames(sections):
     return out
 
 
+#: CSS-pinned hero geometry for all 10 registered HERO_STYLE_CHOICES in section_registry.py.
+#: Sources: apps/catalog/static/css/home.css & apps/storefront_builder/static/css/storefront_builder.css
+#: Fields: desktop_ratio, tablet_ratio, mobile_ratio, desktop_approx, mobile_approx, desktop_w_share, mobile_w_share, fit
+HERO_VARIANT_SPECS = {
+    "overlay": {
+        "desktop_ratio": HERO_DESKTOP, "tablet_ratio": HERO_TABLET, "mobile_ratio": HERO_PHONE,
+        "desktop_approx": False, "mobile_approx": True, "desktop_w_share": 1.0, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "split": {
+        "desktop_ratio": (4, 3), "tablet_ratio": (4, 3), "mobile_ratio": (16, 10),
+        "desktop_approx": False, "mobile_approx": False, "desktop_w_share": 0.5, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "split_open": {
+        "desktop_ratio": (4, 3), "tablet_ratio": (4, 3), "mobile_ratio": (6, 5),
+        "desktop_approx": True, "mobile_approx": True, "desktop_w_share": 0.45, "mobile_w_share": 1.0, "fit": "contain",
+    },
+    "beauty_editorial": {
+        "desktop_ratio": (272, 100), "tablet_ratio": (9, 4), "mobile_ratio": (4, 3),
+        "desktop_approx": False, "mobile_approx": True, "desktop_w_share": 1.0, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "chocolate_carousel": {
+        "desktop_ratio": HERO_DESKTOP, "tablet_ratio": HERO_TABLET, "mobile_ratio": (16, 10),
+        "desktop_approx": False, "mobile_approx": True, "desktop_w_share": 1.0, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "atelier_triptych": {
+        "desktop_ratio": (68, 100), "tablet_ratio": (68, 100), "mobile_ratio": (68, 100),
+        "desktop_approx": False, "mobile_approx": False, "desktop_w_share": 0.31, "mobile_w_share": 0.72, "fit": "cover",
+    },
+    "luxury_showcase": {
+        "desktop_ratio": (7, 5), "tablet_ratio": (7, 5), "mobile_ratio": (6, 5),
+        "desktop_approx": True, "mobile_approx": True, "desktop_w_share": 0.55, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "poster_wide": {
+        "desktop_ratio": (189, 100), "tablet_ratio": (189, 100), "mobile_ratio": (16, 10),
+        "desktop_approx": False, "mobile_approx": False, "desktop_w_share": 1.0, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "clean_slider": {
+        "desktop_ratio": (218, 100), "tablet_ratio": (218, 100), "mobile_ratio": (64, 100),
+        "desktop_approx": False, "mobile_approx": False, "desktop_w_share": 1.0, "mobile_w_share": 1.0, "fit": "cover",
+    },
+    "duo_carousel": {
+        "desktop_ratio": (95, 100), "tablet_ratio": (95, 100), "mobile_ratio": (1, 1),
+        "desktop_approx": False, "mobile_approx": False, "desktop_w_share": 0.38, "mobile_w_share": 0.88, "fit": "cover",
+    },
+}
+
+
+def resolve_effective_hero_style(settings: dict) -> str:
+    """Resolve the authoritative hero_style from section settings matching section_registry.HERO_STYLE_CHOICES."""
+    if not isinstance(settings, dict):
+        return "overlay"
+    raw = str(settings.get("hero_style") or "").strip().lower()
+    if raw in HERO_VARIANT_SPECS:
+        return raw
+    return "overlay"
+
+
 def _hero_frames(sections, *, mobile=False):
     out = []
     keys = ("hero_banner", "image_slider")
     present = [s for s in sections if s.section_key in keys]
+    spec = dict(HERO_VARIANT_SPECS["overlay"])
+    desktop_ratio = spec["desktop_ratio"]
+    tablet_ratio = spec["tablet_ratio"]
+    mobile_ratio = spec["mobile_ratio"]
+    desktop_approx = spec["desktop_approx"]
+    mobile_approx = spec["mobile_approx"]
+    desktop_w_share = spec["desktop_w_share"]
+    mobile_w_share = spec["mobile_w_share"]
+    default_fit = spec["fit"]
+
+    for s in present[:1]:
+        settings = s.settings if isinstance(s.settings, dict) else {}
+        variant = resolve_effective_hero_style(settings)
+        spec = HERO_VARIANT_SPECS[variant]
+        desktop_ratio = spec["desktop_ratio"]
+        tablet_ratio = spec["tablet_ratio"]
+        mobile_ratio = spec["mobile_ratio"]
+        desktop_approx = spec["desktop_approx"]
+        mobile_approx = spec["mobile_approx"]
+        desktop_w_share = spec["desktop_w_share"]
+        mobile_w_share = spec["mobile_w_share"]
+        default_fit = spec["fit"]
+
+        # Split variants honor split_ratio (balanced / text_wide / image_wide)
+        if variant in ("split", "split_open"):
+            split_ratio = str(settings.get("split_ratio") or "balanced").strip().lower()
+            if split_ratio == "text_wide":
+                desktop_w_share = 0.4
+            elif split_ratio == "image_wide":
+                desktop_w_share = 0.6
+
+        # Valid custom slider ratios on clean_slider / duo_carousel (exact Registry allowlist — RM-F02)
+        if variant in ("clean_slider", "duo_carousel"):
+            sr_str = str(settings.get("slider_ratio") or "").strip()
+            if sr_str in section_registry.HERO_SLIDER_RATIOS[1:]:
+                val = float(sr_str)
+                desktop_ratio = (val, 1.0)
+                tablet_ratio = (val, 1.0)
+                desktop_approx = False
+        if variant == "clean_slider":
+            srm_str = str(settings.get("slider_ratio_mobile") or "").strip()
+            if srm_str in section_registry.HERO_SLIDER_RATIOS_MOBILE[1:]:
+                val = float(srm_str)
+                mobile_ratio = (val, 1.0)
+                mobile_approx = False
+
     if mobile:
-        out.append(_frame("اسلاید روی موبایل", HERO_PHONE, fit="cover", approx=True,
-                          note="ارتفاعِ قاب به متنِ روی اسلاید بستگی دارد (حداقل ۳۰۰ پیکسل)"))
+        fr = _frame(
+            "اسلاید روی موبایل", mobile_ratio, fit=default_fit, approx=mobile_approx, breakpoint="mobile",
+            note="در صورت بارگذاری تصویر اختصاصی موبایل، کادر متناسب پر می‌شود؛ اگر فقط تصویر دسکتاپ باشد، بدون برش ناخواسته نمایش داده می‌شود.",
+        )
+        fr["width_share"] = mobile_w_share
+        out.append(fr)
     else:
-        out.append(_frame("اسلاید روی دسکتاپ", HERO_DESKTOP, fit="cover"))
-        out.append(_frame("اسلاید روی تبلت", HERO_TABLET, fit="cover"))
+        fr_d = _frame("اسلاید روی دسکتاپ", desktop_ratio, fit=default_fit, approx=desktop_approx, breakpoint="desktop")
+        fr_d["width_share"] = desktop_w_share
+        fr_t = _frame("اسلاید روی تبلت", tablet_ratio, fit=default_fit, approx=desktop_approx, breakpoint="tablet")
+        fr_t["width_share"] = desktop_w_share
+        out.append(fr_d)
+        out.append(fr_t)
     for s in present[:1]:
         design = _design_of(s)
         for fr in out:
-            fr["fit"] = "cover"
+            fr["fit"] = _design_fit(design, default_fit)
+            fr["fit_explicit"] = design.get("image_fit") in ("cover", "contain")
+            if fr["fit_explicit"] and fr["fit"] == "cover":
+                fr["note"] = "گزینه پر کردن قاب اعمال می‌شود؛ تصویر جایگزین نیز ممکن است از لبه‌ها بریده شود."
             fr["pos"] = _design_pos(design)
             fr["can_pos"] = "image_position" in design_block.applicable_properties(s.section_key)
             fr["section"] = _section_label(s)
     return out
 
 
-def _banner_frames(sections, *, mobile=False):
+#: CSS-pinned banner geometry for all 12 registered MULTI_BANNER_KNOWN_LAYOUT_VARIANTS in section_registry.py.
+#: Sources: apps/storefront_builder/static/css/storefront_builder.css
+BANNER_VARIANT_SPECS = {
+    "promo-4":      {"d_ratio": (6, 5),     "m_ratio": (1, 1),     "d_approx": True,  "m_approx": True,  "d_share": 0.24, "m_share": 0.48, "fit": "cover"},
+    "wide-single":  {"d_ratio": (3, 1),     "m_ratio": (16, 9),    "d_approx": True,  "m_approx": True,  "d_share": 1.00, "m_share": 1.00, "fit": "cover"},
+    "mini-4":       {"d_ratio": (5, 2),     "m_ratio": (2, 1),     "d_approx": True,  "m_approx": True,  "d_share": 0.24, "m_share": 0.48, "fit": "cover"},
+    "strip":        {"d_ratio": (6, 1),     "m_ratio": (3, 1),     "d_approx": True,  "m_approx": True,  "d_share": 1.00, "m_share": 1.00, "fit": "cover"},
+    "atelier-duo":  {"d_ratio": (4, 3),     "m_ratio": (4, 3),     "d_approx": True,  "m_approx": True,  "d_share": 0.49, "m_share": 1.00, "fit": "cover"},
+    "atelier-wide": {"d_ratio": (3, 1),     "m_ratio": (16, 10),   "d_approx": True,  "m_approx": True,  "d_share": 1.00, "m_share": 1.00, "fit": "cover"},
+    "tile-4":       {"d_ratio": (1, 1),     "m_ratio": (1, 1),     "d_approx": False, "m_approx": False, "d_share": 0.24, "m_share": 0.48, "fit": "cover"},
+    "duo-round":    {"d_ratio": (24, 10),   "m_ratio": (22, 10),   "d_approx": False, "m_approx": False, "d_share": 0.49, "m_share": 1.00, "fit": "cover"},
+    "trio-round":   {"d_ratio": (155, 100), "m_ratio": (155, 100), "d_approx": False, "m_approx": False, "d_share": 0.32, "m_share": 1.00, "fit": "cover"},
+    "people-4":     {"d_ratio": (3, 4),     "m_ratio": (3, 4),     "d_approx": False, "m_approx": False, "d_share": 0.24, "m_share": 0.48, "fit": "cover"},
+    "panel-4":      {"d_ratio": (1, 1),     "m_ratio": (1, 1),     "d_approx": False, "m_approx": False, "d_share": 0.13, "m_share": 0.17, "fit": "contain"},
+}
+
+#: Per-slot CSS geometry for mosaic-5 (grid-template-columns: 1fr 1.5fr 1.1fr; aspect-ratio: 2.2/1; 2 rows)
+MOSAIC5_SLOTS = (
+    # Slot 1 (nth-child 1): tall right column (1.1/3.6 width, full height) -> 2.2 * (1.1/3.6) ≈ 0.67:1; mobile full-width 1.4:1
+    {"label": "بنر ۱ (بلند کناری)", "d_ratio": (67, 100), "m_ratio": (14, 10), "d_share": 0.305, "m_share": 1.00},
+    # Slots 2 & 4 (nth-child 2,4): center column (1.5/3.6 width, half height) -> 2.2 * (1.5/3.6) * 2 ≈ 1.83:1; mobile 1:1
+    {"label": "بنرهای ۲ و ۴ (میانی)", "d_ratio": (183, 100), "m_ratio": (1, 1), "d_share": 0.416, "m_share": 0.48},
+    # Slots 3 & 5 (nth-child 3,5): left column (1.0/3.6 width, half height) -> 2.2 * (1.0/3.6) * 2 ≈ 1.22:1; mobile 1:1
+    {"label": "بنرهای ۳ و ۵ (کناری)", "d_ratio": (122, 100), "m_ratio": (1, 1), "d_share": 0.278, "m_share": 0.48},
+)
+
+
+def _mosaic5_slot_entry(slot_index: int | None):
+    if slot_index is None:
+        return None
+    if slot_index == 0:
+        return MOSAIC5_SLOTS[0]
+    if slot_index in (1, 3):
+        return MOSAIC5_SLOTS[1]
+    return MOSAIC5_SLOTS[2]
+
+
+def _banner_frames(sections, *, mobile=False, slot_index: int | None = None):
     out = []
     keys = ("single_banner", "multi_banner")
     present = [s for s in sections if s.section_key in keys]
     ratio = (1, 1) if mobile else (4, 3)
-    out.append(_frame("بنر روی موبایل" if mobile else "بنر روی دسکتاپ", ratio, fit="cover", approx=True,
-                      note="ارتفاعِ بنر به چیدمان بستگی دارد (۱۱۸ تا ۲۶۰ پیکسل)؛ برای بنر پهنِ تکی تصویرِ افقی‌تر بدهید"))
+    approx = True
+    w_share = 1.0
+    default_fit = "cover"
+
+    for s in present[:1]:
+        settings = s.settings if isinstance(s.settings, dict) else {}
+        design = _design_of(s)
+        variant = str(settings.get("layout_variant") or "").strip().lower()
+
+        if s.section_key == "single_banner":
+            # The promo-dark card contains a separate image slot, not a full-bleed banner.
+            fr = _frame(
+                "تصویر داخل بنر تکی — " + ("موبایل" if mobile else "دسکتاپ"),
+                _DESIGN_RATIO.get(design.get("image_ratio"), (16, 9)),
+                fit=_design_fit(design, "cover"), pos=_design_pos(design),
+                approx=True, section=_section_label(s),
+                can=_caps(s.section_key), breakpoint="mobile" if mobile else "desktop",
+                note="پیش‌نمایش فقط قاب تصویر داخل کارت بنر است؛ عنوان و دکمه بیرون از تصویر قرار دارند.",
+            )
+            fr["fit_explicit"] = design.get("image_fit") in ("cover", "contain")
+            fr["preview_layout"] = "single_banner_image"
+            return [fr]
+
+        if variant == "mosaic-5" and design.get("image_ratio") not in _DESIGN_RATIO:
+            specific = _mosaic5_slot_entry(slot_index)
+            entries = [specific] if specific is not None else list(MOSAIC5_SLOTS)
+            for entry in entries:
+                r = entry["m_ratio"] if mobile else entry["d_ratio"]
+                sh = entry["m_share"] if mobile else entry["d_share"]
+                fr = _frame(
+                    f"{entry['label']} — {'موبایل' if mobile else 'دسکتاپ'}",
+                    r, fit=_design_fit(design, "cover"), pos=_design_pos(design), approx=False,
+                    section=_section_label(s),
+                    can=("image_fit" in design_block.applicable_properties(s.section_key),
+                         "image_position" in design_block.applicable_properties(s.section_key), False),
+                    note="هندسه واقعی این جایگاه در چیدمان موزاییک پنج‌تایی محاسبه شده است.",
+                )
+                fr["width_share"] = sh
+                fr["fit_explicit"] = design.get("image_fit") in ("cover", "contain")
+                out.append(fr)
+            return out
+
+        if variant in BANNER_VARIANT_SPECS:
+            b = BANNER_VARIANT_SPECS[variant]
+            ratio = b["m_ratio"] if mobile else b["d_ratio"]
+            approx = b["m_approx"] if mobile else b["d_approx"]
+            w_share = b["m_share"] if mobile else b["d_share"]
+            default_fit = b["fit"]
+        elif s.section_key == "multi_banner":
+            # Default multi-banner grid columns when no named variant is set
+            cols_d = max(1, min(6, int(settings.get("columns_desktop") or 2)))
+            cols_m = max(1, min(3, int(settings.get("columns_mobile") or 1)))
+            w_share = round(0.96 / cols_m, 3) if mobile else round(0.96 / cols_d, 3)
+
+        if design.get("image_ratio") in _DESIGN_RATIO:
+            ratio = _DESIGN_RATIO[design["image_ratio"]]
+            approx = False
+
+    fr = _frame(
+        "بنر روی موبایل" if mobile else "بنر روی دسکتاپ",
+        ratio, fit=default_fit, approx=approx, breakpoint="mobile" if mobile else "desktop",
+        note="اگر فقط یک تصویر بارگذاری شود، در دستگاه دیگر بدون برش ناخواسته نمایش داده می‌شود.",
+    )
+    fr["width_share"] = w_share
+    out.append(fr)
     for s in present[:1]:
         design = _design_of(s)
+        out[0]["fit"] = _design_fit(design, default_fit)
+        out[0]["fit_explicit"] = design.get("image_fit") in ("cover", "contain")
+        if out[0]["fit_explicit"] and out[0]["fit"] == "cover":
+            out[0]["note"] = "گزینه پر کردن قاب روی تصویر جایگزین نیز اعمال می‌شود."
         out[0]["pos"] = _design_pos(design)
         out[0]["can_pos"] = "image_position" in design_block.applicable_properties(s.section_key)
         out[0]["section"] = _section_label(s)
@@ -327,25 +550,55 @@ def _placement_frame(section, *, mobile: bool):
 
 
 def _augment_with_placement(frames, slot, target):
-    """Hero / banner frames keep their resolver's ratio; the target Section's real width in its Cell is added so the guide can state the displayed
-    size and a retina-sharp file size. A frame whose ratio is only approximate stays flagged approximate."""
+    """Hero / banner frames incorporate the target Section's real width AND effective height (including manual per-breakpoint min_height overrides)
+    so the upload guide and recommended dimensions always match the actual rendered geometry."""
     from . import upload_placement as up
 
     placement = up.resolve_placement(target)
     if placement is None:
         return frames
     mobile = slot.endswith("_mobile")
-    side = placement["phone"] if mobile else placement["desktop"]
-    width = side["section_w"]
     for fr in frames:
-        files = up.recommended_file(width, fr["ratio"] or None)
-        height = width / fr["ratio"] if fr["ratio"] else None
+        bp = fr.get("breakpoint") or ("mobile" if mobile else "desktop")
+        side = placement["phone"] if bp == "mobile" else (placement["tablet"] if bp == "tablet" else placement["desktop"])
+        base_width = side["section_w"]
+        share = float(fr.get("width_share") or 1.0)
+        width = max(48.0, base_width * share)
+        natural_ratio = fr.get("ratio") or None
+        if fr.get("preview_layout") == "single_banner_image":
+            # CSS: 40px inline padding, 20px grid gap, 1.3fr/1fr; one column <=1000px.
+            inner = max(0, base_width - 80)
+            cell = inner if side["viewport"] <= 1000 else max(0, inner - 20) / 2.3
+            width = max(1.0, min(276.0, cell - 24))
+            eff_ratio = natural_ratio
+            height = width / eff_ratio if eff_ratio else None
+            approx = True
+            kind = "ratio"
+        elif side.get("h"):
+            height = float(side["h"])
+            eff_ratio = width / height if height > 0 else natural_ratio
+            approx = not bool(side.get("exact"))
+            kind = side.get("kind") or "manual"
+        else:
+            eff_ratio = natural_ratio
+            height = width / eff_ratio if eff_ratio else None
+            approx = bool(fr.get("approx"))
+            kind = "ratio"
+        files = up.recommended_file(width, eff_ratio)
         fr.update({
-            "placement": True, "slot_name": placement["name"], "layout_label": placement["layout_label"], "w_px": int(width + 0.5),
-            "h_px": int(height + 0.5) if height else None, "rec": list(files["rec"]), "min": list(files["min"]), "free": False,
-            "ref_viewport": side["viewport"], "kind": "ratio",
-            "size_text": f"حدود {_px(width)}×{_px(height)} پیکسل" + (" (تقریبی)" if fr["approx"] else "") if height else f"عرض حدود {_px(width)} پیکسل",
-            "crop_note": fr.get("note") or "",
+            "fit_explicit": placement["fit_explicit"],
+            "placement": True, "slot_name": placement["name"], "layout_label": placement["layout_label"],
+            "w_px": int(width + 0.5), "h_px": int(height + 0.5) if height else None,
+            "ratio": round(eff_ratio, 4) if eff_ratio else fr.get("ratio"),
+            "ratio_text": _ratio_text(eff_ratio) if eff_ratio else fr.get("ratio_text"),
+            "approx": approx, "rec": list(files["rec"]), "min": list(files["min"]), "free": False,
+            "ref_viewport": side["viewport"], "kind": kind,
+            "size_text": f"حدود {_px(width)}×{_px(height)} پیکسل" + (" (تقریبی)" if approx else "") if height else f"عرض حدود {_px(width)} پیکسل",
+            "crop_note": (
+                "حداقل ارتفاع دستی برای این دستگاه تنظیم شده است (تقریبی؛ چون حداقل ارتفاع می‌تواند با محتوا بیشتر شود). ابعاد پیشنهادی فایل ۲ برابر عرض نمایش برای صفحه‌های رتینا محاسبه شده است."
+                if kind == "manual"
+                else (fr.get("note") or "")
+            ),
         })
     return frames
 
@@ -366,7 +619,7 @@ def slot_has_frames(slot: str) -> bool:
     return slot in _RESOLVERS or slot in ("hero_mobile", "banner_mobile")
 
 
-def resolve_frames(slot: str, store=None, sections=None, target=None) -> list[dict]:
+def resolve_frames(slot: str, store=None, sections=None, target=None, slot_index: int | None = None) -> list[dict]:
     """The frames a picture uploaded to ``slot`` is shown in for this store (empty list: the guide falls back to its static ratio).
 
     ``target`` — the Section the picture is being added to (media form). A linked image is shown in the real frame of ITS Cell; every other
@@ -380,8 +633,17 @@ def resolve_frames(slot: str, store=None, sections=None, target=None) -> list[di
         if frame is not None:
             return [frame]
     sections = _store_sections(store) if sections is None else sections
-    if slot in ("hero_mobile", "banner_mobile"):
-        frames = _hero_frames(sections, mobile=True) if slot == "hero_mobile" else _banner_frames(sections, mobile=True)
+    target_key = getattr(target, "section_key", "") if target is not None else ""
+    hero_sections = [target] if target is not None and target_key in ("hero_banner", "image_slider") else sections
+    banner_sections = [target] if target is not None and target_key in ("single_banner", "multi_banner") else sections
+    if slot == "hero_mobile":
+        frames = _hero_frames(hero_sections, mobile=True)
+    elif slot == "hero_desktop":
+        frames = _hero_frames(hero_sections, mobile=False)
+    elif slot == "banner_mobile":
+        frames = _banner_frames(banner_sections, mobile=True, slot_index=slot_index)
+    elif slot == "banner_desktop":
+        frames = _banner_frames(banner_sections, mobile=False, slot_index=slot_index)
     else:
         resolver = _RESOLVERS.get(slot)
         frames = resolver(sections) if resolver else []

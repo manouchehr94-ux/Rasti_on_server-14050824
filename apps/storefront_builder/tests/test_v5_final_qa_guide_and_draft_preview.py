@@ -5,6 +5,8 @@ Both ride the existing infrastructure: ``upload_frames`` / ``upload_placement`` 
 fed from the Draft (``storefront_context_service.build_draft_preview_context``). No model, no migration, no write path."""
 
 import re
+import html as html_lib
+import json
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -122,13 +124,13 @@ class PlacementGeometryTests(_PlacementBase):
         container_service.place_section(container.cells.get(), section)
         return section
 
-    def test_a_manual_height_makes_the_frame_exact_and_contain_cover_are_stated(self):
+    def test_a_manual_minimum_height_is_approximate_and_contain_cover_are_stated(self):
         section = self._single()
         section.settings = {"design": {"min_height": 500, "image_fit": "cover", "image_position": "top"}}
         section.save(update_fields=["settings"])
         f = self._frame(section)
         self.assertFalse(f["free"])
-        self.assertFalse(f["approx"])
+        self.assertTrue(f["approx"])  # min-height is a floor, not a rigid crop frame
         self.assertEqual(f["h_px"], 500)
         self.assertAlmostEqual(f["ratio"], f["w_px"] / 500, places=1)
         self.assertEqual(f["fit"], "cover")
@@ -258,13 +260,18 @@ class GuideRenderingTests(_PlacementBase):
         self.assertEqual(self.draft.edit_history_entries.count(), history)
         self.assertEqual(self.draft.edit_revision, revision)
 
-    def test_a_slot_without_a_placement_keeps_the_established_safe_guide(self):
-        # the multi-banner section of the base fixture is a direct (legacy) section: no Cell → the generic guide, unchanged
+    def test_a_slot_without_a_placement_uses_safe_template_frame(self):
+        # No Cell: dimensions follow the template frame and remain approximate.
         response = self.client.get(reverse("dashboard:storefront-builder-section-media-add", args=[self.banner_section.pk, "banners"]))
         html = response.content.decode()
         self.assertNotIn("جایگاه واقعی", html)
         self.assertIn("ابعادِ پیشنهادی", html)
-        self.assertIn("۱۲۰۰×۹۰۰", html)
+        raw = re.search(r'data-image-guide="banner_desktop"[^>]*data-spec="([^"]*)"', html).group(1)
+        spec = json.loads(html_lib.unescape(raw))
+        self.assertEqual(spec["rec"], [576, 432])  # 48% of legacy 1200×900
+        self.assertTrue(spec["approx"])
+        self.assertEqual(spec["fallbackPolicy"], "safe_contain")
+        self.assertAlmostEqual(spec["rec"][0] / spec["rec"][1], 4/3, places=3)
 
     def test_hero_and_banner_sections_in_a_cell_also_report_their_real_width(self):
         page = self.draft.get_page("home")

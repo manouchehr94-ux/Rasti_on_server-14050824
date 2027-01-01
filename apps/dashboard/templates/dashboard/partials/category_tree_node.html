@@ -33,7 +33,7 @@
     <span class="cat-meta">
       {{ node.product_count|fa_number }} کالا
       {% if node.children %} · {{ node.children|length|fa_number }} زیرشاخه{% endif %}
-      {% if node.is_leaf %} · <span style="color:var(--primary-text)">قابل‌انتخاب برای کالا</span>{% endif %}
+      {% if node.is_leaf and depth > 1 %} · <span style="color:var(--primary-text)">قابل‌انتخاب برای کالا</span>{% endif %}
     </span>
   </div>
   {% if node.children %}

@@ -7,7 +7,77 @@ they are shown here read-only with an explicit "make editable" action instead of
 an empty-looking list. Nothing is copied until the merchant asks.
 {% endcomment %}
 {% media_default_state section config as dstate %}
-<div class="stack" id="mediaList" x-data="{ dragId: null }">
+<div class="stack" id="mediaList"{% if not is_published_readonly %} x-data="{ dragId: null, conflictMsg: '', conflictUrl: '' }" @htmx:response-error.window="if ($event.detail && $event.detail.xhr && $event.detail.xhr.status === 409 && $el.contains($event.detail.elt)) { try { const d = JSON.parse($event.detail.xhr.responseText || '{}'); conflictMsg = d.message || 'نسخهٔ طراحی تغییر کرده است.'; conflictUrl = d.redirect_url || $event.detail.xhr.getResponseHeader('X-Fresh-Section-Url') || ''; } catch (e) { conflictMsg = $event.detail.xhr.responseText || 'نسخهٔ طراحی تغییر کرده است.'; conflictUrl = $event.detail.xhr.getResponseHeader('X-Fresh-Section-Url') || ''; } }"{% endif %}>
+  {% if not is_published_readonly %}
+  <div class="sfb-version-conflict" role="alert" data-media-version-conflict="1" x-show="conflictMsg" x-cloak
+       style="border:1px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:8px;padding:10px 12px;font-size:12.5px;line-height:1.7">
+    <div x-text="conflictMsg"></div>
+    <template x-if="conflictUrl"><div style="margin-top:8px"><a :href="conflictUrl" class="btn btn-sm btn-primary" data-media-conflict-fresh-link="1">باز کردن نسخهٔ تازهٔ بخش</a></div></template>
+  </div>
+  {% endif %}
+  {% if is_published_readonly %}
+  <div class="sfb-published-readonly-notice" role="status" data-published-readonly-notice="1"
+       style="border:1px solid #cbd5e1;background:#f8fafc;border-radius:8px;padding:9px 12px;font-size:12.5px;line-height:1.7;color:#334155">
+    {% if missing_in_draft %}
+      این بخش در پیش‌نویس فعلی حذف شده است و فقط نسخهٔ منتشرشدهٔ آن به‌صورت خواندنی نمایش داده می‌شود.
+    {% else %}
+      نمایش فقط‌خواندنی نسخهٔ منتشرشده است. برای افزودن، ویرایش، حذف یا مرتب‌سازی، ابتدا روی «آغاز ویرایش این بخش» کلیک کنید.
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if is_live_hero %}
+  <div class="sfb-live-hero-status" role="status" data-live-hero-status="{% if is_live_hero_published %}published{% else %}draft-only{% endif %}"
+       style="border:1px solid {% if is_live_hero_published %}#b7e0c7{% else %}#e5d5a7{% endif %};background:{% if is_live_hero_published %}#f2fbf5{% else %}#fffbf0{% endif %};border-radius:8px;padding:9px 12px;font-size:12.5px;line-height:1.7">
+    {% if is_live_hero_published %}
+      تغییرات اسلایدها پس از ذخیره مستقیماً در فروشگاه نمایش داده می‌شوند و نیازی به انتشار مجدد طراحی نیست.
+    {% else %}
+      این بخش هنوز منتشر نشده است. محتوای اسلایدر ذخیره می‌شود و پس از انتشار طراحی فروشگاه نمایش داده خواهد شد.
+    {% endif %}
+  </div>
+  {% if legacy_draft_slides %}
+  <div class="sfb-legacy-draft-notice" role="note" data-legacy-draft-slides="{{ legacy_draft_slides|length }}"
+       style="border:1px dashed #d6c59a;background:#fffdf6;border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.7;color:var(--muted)">
+    <div>
+      {% if legacy_draft_is_empty_sentinel %}
+        پیش‌نویس قدیمی این اسلایدر پیش از ارتقا به‌صورت عمدی خالی بوده است و برای حفظ محتوای زندهٔ فروشگاه به‌طور خودکار اعمال نشد.
+      {% else %}
+        {{ legacy_draft_real_count }} اسلاید پیش‌نویسِ قدیمی پیش از ارتقا به‌صورت امن آرشیو شده است تا محتوای زندهٔ فروشگاه بدون تغییر باقی بماند.
+      {% endif %}
+    </div>
+    <div class="sfb-legacy-draft-actions" data-legacy-draft-controls style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+      {% url 'dashboard:storefront-builder-section-media-legacy-draft-action' pk=section.pk kind=kind as legacy_draft_action_url %}
+      {% if not legacy_draft_is_empty_sentinel %}
+      <form method="post" action="{{ legacy_draft_action_url }}" style="display:inline"
+            hx-post="{{ legacy_draft_action_url }}" hx-target="#mediaList" hx-swap="outerHTML"
+            hx-confirm="اسلایدهای پیش‌نویس قدیمی به انتهای فهرست فعلی اضافه می‌شوند و در صورت انتشار این بخش، بلافاصله در فروشگاه نمایش داده می‌شوند. ادامه می‌دهید؟">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="recover_append">
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit" class="btn btn-sm btn-primary" data-legacy-draft-action="recover_append">افزودن به اسلایدهای فعلی</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ legacy_draft_action_url }}" style="display:inline"
+            hx-post="{{ legacy_draft_action_url }}" hx-target="#mediaList" hx-swap="outerHTML"
+            hx-confirm="{% if legacy_draft_is_empty_sentinel %}اسلایدهای فعلی این بخش حذف می‌شوند و وضعیت خالیِ پیش‌نویس قدیمی اعمال خواهد شد. ادامه می‌دهید؟{% else %}اسلایدهای فعلی این بخش حذف شده و اسلایدهای پیش‌نویس قدیمی جایگزین می‌شوند. ادامه می‌دهید؟{% endif %}">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="recover_replace">
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit" class="btn btn-sm" data-legacy-draft-action="recover_replace">
+          {% if legacy_draft_is_empty_sentinel %}اعمال خالی‌بودن پیش‌نویس{% else %}جایگزینی با اسلایدهای فعلی{% endif %}
+        </button>
+      </form>
+      <form method="post" action="{{ legacy_draft_action_url }}" style="display:inline"
+            hx-post="{{ legacy_draft_action_url }}" hx-target="#mediaList" hx-swap="outerHTML"
+            hx-confirm="آرشیو پیش‌نویس قدیمی کنار گذاشته می‌شود و محتوای فعلی فروشگاه بدون تغییر باقی می‌ماند. ادامه می‌دهید؟">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="discard">
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit" class="btn btn-sm btn-danger" data-legacy-draft-action="discard">کنار گذاشتن آرشیو</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+  {% endif %}
   {% if adopt_notice %}
   <div class="sfb-media-notice" role="status" data-r4-media-notice
        style="border:1px solid #cfd3e3;background:#f4f6ff;border-radius:8px;padding:9px 12px;font-size:12.5px;line-height:1.7">{{ adopt_notice }}</div>
@@ -31,10 +101,13 @@ an empty-looking list. Nothing is copied until the merchant asks.
       </div>
       {% endfor %}
     </div>
+    {% if not is_published_readonly %}
     <button type="button" class="btn btn-sm btn-primary" data-r4-media-adopt
             hx-post="{% url 'dashboard:storefront-builder-section-media-adopt-defaults' pk=section.pk kind=kind %}"
+            {% if not is_live_hero %}hx-vals='{"expected_draft_version_id": "{{ section.page.version_id }}", "media_version_token": "{{ media_version_token }}"}'{% endif %}
             hx-target="#mediaList" hx-swap="outerHTML"
             hx-confirm="تصاویر پیش‌فرض به‌صورت {{ config.label_plural }} قابل‌ویرایش در همین بخش کپی می‌شوند و فایل‌ها و نسخهٔ منتشرشده تغییری نمی‌کنند. ادامه می‌دهید؟">قابل‌ویرایش کردن تصاویر پیش‌فرض</button>
+    {% endif %}
     {% if kind == "hero-slides" or kind == "banners" %}
     <a class="sfb-media-defaults-manage" style="display:inline-block;margin-top:8px;font-size:12px" target="_blank" rel="noopener"
        href="{% if kind == 'hero-slides' %}{% url 'dashboard:hero-list' %}{% else %}{% url 'dashboard:banner-list' %}{% endif %}">مدیریت رسانه‌های مشترک فروشگاه (برای همهٔ قالب‌ها) ←</a>
@@ -43,29 +116,49 @@ an empty-looking list. Nothing is copied until the merchant asks.
   {% endif %}
   {% for item in items %}
   {# Row layout: wraps (never a fixed-width flex row) so Edit / Deactivate / Delete stay reachable inside the narrow R4 Inspector; R4 refinements live in r4_studio.css (.sfb-media-row). #}
-  <div class="panel sfb-media-row" draggable="true" data-id="{{ item.pk }}"
+  <div class="panel sfb-media-row" {% if not is_published_readonly %}draggable="true"{% endif %} data-id="{{ item.pk }}"
        style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;{% if not item.is_active %}opacity:.55{% endif %}"
+       {% if not is_published_readonly %}
        @dragstart="dragId = {{ item.pk }}; $event.dataTransfer.effectAllowed = 'move'"
        @dragover.prevent
        @drop.prevent="
          if (dragId !== null && dragId !== {{ item.pk }}) {
            const list = $el.parentElement;
+           const prevRows = [...list.children].filter(el => el.dataset && el.dataset.id);
            const from = list.querySelector('[data-id=\'' + dragId + '\']');
            list.insertBefore(from, from.compareDocumentPosition($el) & Node.DOCUMENT_POSITION_FOLLOWING ? $el.nextSibling : $el);
            const ids = [...list.children].filter(el => el.dataset && el.dataset.id).map(r => r.dataset.id);
-           htmx.ajax('POST', '{% url "dashboard:storefront-builder-section-media-reorder" pk=section.pk kind=kind %}', {values: {item_ids: ids}, target: '#mediaList', swap: 'outerHTML'{% if inline_media %}, headers: {'HX-R4-Inline': '1'}{% endif %}});
+           const onErr = (ev) => {
+             list.removeEventListener('htmx:responseError', onErr);
+             if (ev.detail && ev.detail.xhr && ev.detail.xhr.status >= 400) {
+               prevRows.forEach(r => list.appendChild(r));
+               try {
+                 const d = JSON.parse(ev.detail.xhr.responseText || '{}');
+                 conflictMsg = d.message || 'نسخهٔ طراحی تغییر کرده است؛ ترتیب قبلی بازگردانده شد.';
+                 conflictUrl = d.redirect_url || ev.detail.xhr.getResponseHeader('X-Fresh-Section-Url') || '';
+               } catch (e) {
+                 conflictMsg = 'نسخهٔ طراحی تغییر کرده است؛ ترتیب قبلی بازگردانده شد.';
+                 conflictUrl = ev.detail.xhr.getResponseHeader('X-Fresh-Section-Url') || '';
+               }
+             }
+           };
+           list.addEventListener('htmx:responseError', onErr, {once: true});
+           htmx.ajax('POST', '{% url "dashboard:storefront-builder-section-media-reorder" pk=section.pk kind=kind %}', {source: list, values: {item_ids: ids{% if not is_live_hero %}, expected_draft_version_id: '{{ section.page.version_id }}', media_version_token: '{{ media_version_token|escapejs }}'{% endif %}}, target: '#mediaList', swap: 'outerHTML'{% if inline_media %}, headers: {'HX-R4-Inline': '1'}{% endif %}});
          }
          dragId = null;
-       ">
+       "
+       {% endif %}>
+    {% if not is_published_readonly %}
     <span class="sfb-media-handle" style="cursor:grab" title="برای مرتب‌سازی بکشید" aria-hidden="true">⠿</span>
     <div class="sfb-section-actions" style="display:flex;gap:4px">
       <button type="button" class="btn btn-sm" title="جابه‌جایی به بالا" {% if forloop.first %}disabled{% endif %}
               hx-post="{% url 'dashboard:storefront-builder-section-media-move' pk=section.pk kind=kind item_pk=item.pk %}"
-              hx-vals='{"direction": "up"}' hx-target="#mediaList" hx-swap="outerHTML">▲</button>
+              hx-vals='{"direction": "up"{% if not is_live_hero %}, "expected_draft_version_id": "{{ section.page.version_id }}", "media_version_token": "{{ media_version_token }}"{% endif %}}' hx-target="#mediaList" hx-swap="outerHTML">▲</button>
       <button type="button" class="btn btn-sm" title="جابه‌جایی به پایین" {% if forloop.last %}disabled{% endif %}
               hx-post="{% url 'dashboard:storefront-builder-section-media-move' pk=section.pk kind=kind item_pk=item.pk %}"
-              hx-vals='{"direction": "down"}' hx-target="#mediaList" hx-swap="outerHTML">▼</button>
+              hx-vals='{"direction": "down"{% if not is_live_hero %}, "expected_draft_version_id": "{{ section.page.version_id }}", "media_version_token": "{{ media_version_token }}"{% endif %}}' hx-target="#mediaList" hx-swap="outerHTML">▼</button>
     </div>
+    {% endif %}
     {% if item|getattribute:config.thumb_field %}
     <img src="{{ item|getattribute:config.thumb_field }}" class="sfb-media-thumb" alt="" style="width:64px;height:48px;object-fit:cover;border-radius:8px;flex:none">
     {% endif %}
@@ -76,21 +169,25 @@ an empty-looking list. Nothing is copied until the merchant asks.
         {% if item.show_button %} • دکمه: {{ item.button_label }}{% endif %}
       </div>
     </div>
+    {% if not is_published_readonly %}
     <div class="sfb-media-actions" style="display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:auto">
       {% if inline_media %}
       <button type="button" class="btn btn-sm"
-              data-r4-media-open="{% url 'dashboard:storefront-builder-section-media-edit' pk=section.pk kind=kind item_pk=item.pk %}"
+              data-r4-media-open="{% url 'dashboard:storefront-builder-section-media-edit-stable' stable_id=section.stable_id kind=kind item_pk=item.pk %}"
               data-r4-media-title="ویرایش {{ config.label }}">ویرایش</button>
       {% else %}
-      <a href="{% url 'dashboard:storefront-builder-section-media-edit' pk=section.pk kind=kind item_pk=item.pk %}" class="btn btn-sm">ویرایش</a>
+      <a href="{% url 'dashboard:storefront-builder-section-media-edit-stable' stable_id=section.stable_id kind=kind item_pk=item.pk %}" class="btn btn-sm">ویرایش</a>
       {% endif %}
       <button type="button" class="btn btn-sm"
               hx-post="{% url 'dashboard:storefront-builder-section-media-toggle' pk=section.pk kind=kind item_pk=item.pk %}"
+              {% if not is_live_hero %}hx-vals='{"expected_draft_version_id": "{{ section.page.version_id }}", "media_version_token": "{{ media_version_token }}"}'{% endif %}
               hx-target="#mediaList" hx-swap="outerHTML">{% if item.is_active %}غیرفعال‌سازی{% else %}فعال‌سازی{% endif %}</button>
       <button type="button" class="btn btn-sm btn-danger"
               hx-post="{% url 'dashboard:storefront-builder-section-media-delete' pk=section.pk kind=kind item_pk=item.pk %}"
+              {% if not is_live_hero %}hx-vals='{"expected_draft_version_id": "{{ section.page.version_id }}", "media_version_token": "{{ media_version_token }}"}'{% endif %}
               hx-target="#mediaList" hx-swap="outerHTML" hx-confirm="حذف شود؟">حذف</button>
     </div>
+    {% endif %}
   </div>
   {% empty %}
   {% if not dstate.in_effect %}
