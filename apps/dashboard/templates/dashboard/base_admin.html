@@ -162,6 +162,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
           <b class="sidebar-user-name">{{ request.user.customer_profile.full_name|default:request.user.username }}</b>
           <span class="sidebar-user-role">{% if request.user.is_superuser %}مدیر کل فروشگاه{% else %}مدیر پنل{% endif %}</span>
         </div>
+        <a href="{% url 'dashboard:account-security' %}" title="امنیت حساب" aria-label="امنیت حساب">امنیت حساب</a>
         <form method="post" action="{% url 'customers:logout' %}">
           {% csrf_token %}
           <button type="submit" title="خروج" aria-label="خروج از پنل" class="sidebar-logout-btn">
@@ -216,6 +217,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
           <b class="sidebar-user-name">{{ request.user.customer_profile.full_name|default:request.user.username }}</b>
           <span class="sidebar-user-role">{% if request.user.is_superuser %}مدیر کل فروشگاه{% else %}مدیر پنل{% endif %}</span>
         </div>
+        <a href="{% url 'dashboard:account-security' %}" title="امنیت حساب" aria-label="امنیت حساب">امنیت حساب</a>
         <form method="post" action="{% url 'customers:logout' %}">
           {% csrf_token %}
           <button type="submit" title="خروج" aria-label="خروج از پنل" class="sidebar-logout-btn">

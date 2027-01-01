@@ -12,7 +12,7 @@ program describes. Extending it is additive, later work.
 
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login as auth_login, logout as auth_logout
-from django.contrib.auth.decorators import user_passes_test
+from .platform_access import platform_permission_required, is_managed_team
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
@@ -67,6 +67,8 @@ def _is_domain_center_team(user) -> bool:
 def login_view(request):
     if _is_platform_staff(request.user):
         return redirect("portal_platform_admin:home")
+    if is_managed_team(request.user):
+        return redirect("portal_platform_admin:team-home")
     if _is_notification_team(request.user):
         return redirect("portal_platform_admin:notification-catalog")
     if _is_domain_center_team(request.user):
@@ -99,15 +101,17 @@ def login_view(request):
                 # a platform TEAM member (is_staff + a granted notification permission, no store/owner profile)
                 user = owner_auth_service.authenticate_platform_team_by_identifier(
                     request, identifier=identifier, password=form.cleaned_data["password"],
-                    is_team_member=lambda u: _is_notification_team(u) or _is_domain_center_team(u),
+                    is_team_member=lambda u: is_managed_team(u) or _is_notification_team(u) or _is_domain_center_team(u),
                 )
-            if user is not None and (_is_platform_staff(user) or _is_notification_team(user) or _is_domain_center_team(user)):
+            if user is not None and (_is_platform_staff(user) or is_managed_team(user) or _is_notification_team(user) or _is_domain_center_team(user)):
                 auth_login(request, user)
                 session_service.apply_remember_me(request, form.cleaned_data.get("remember_me", False))
                 record_platform_audit_event(
                     actor=user, action_code="platform_admin.login_succeeded",
                     object_type="User", object_id=user.pk, object_label=user.get_username(),
                 )
+                if is_managed_team(user):
+                    return redirect("portal_platform_admin:team-home")
                 if not _is_platform_staff(user):
                     if _is_notification_team(user):
                         return redirect("portal_platform_admin:notification-catalog")
@@ -169,7 +173,7 @@ def _open_local_master_studio(request):
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def home(request):
     """داشبوردِ مدیرِ پلتفرم (بخشِ ۴) — همه‌ی KPIها از پرس‌وجویِ واقعی؛ هر
     معیاری که این معماری واقعاً اندازه نمی‌گیرد (صفِ کار، فضایِ ذخیره‌سازی)
@@ -274,7 +278,7 @@ def home(request):
     return render(request, "portal/platform_admin/home.html", context)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def configuration(request):
     """تنظیماتِ عمومیِ پلتفرم — هویت/پیش‌فرض‌هایِ تجاری/عملیات (بخشِ ۲۰).
     پیکربندیِ درگاهِ پیامکِ مرکزی این‌جا نیست — نگاه کنید به ``sms_settings``."""
@@ -389,13 +393,13 @@ def _save_provider_settings(request, config):
     cache.delete("portal:platform_configuration")
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_settings(request):
     """Legacy URL؛ همان مرکز جدید شرکت‌های پیامکی را نمایش می‌دهد."""
     return sms_providers(request)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_providers(request):
     from apps.sms.events import SmsEvent
     from apps.sms.models import SmsBillingPolicy
@@ -454,7 +458,7 @@ def sms_providers(request):
     return render(request, "portal/platform_admin/sms_providers.html", _sms_provider_context(config=config, test_result=test_result))
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_templates(request):
     from apps.sms.events import SmsEvent
     from apps.sms.models import SmsTemplate
@@ -469,7 +473,7 @@ def sms_templates(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_template_edit(request, event_key):
     from apps.sms.events import EVENT_VARIABLES, SmsEvent
     from apps.sms.models import SmsBillingPolicy, SmsTemplate
@@ -570,7 +574,7 @@ def sms_template_edit(request, event_key):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_messages(request):
     from apps.sms.events import SmsEvent
     from apps.sms.models import SmsLog
@@ -599,7 +603,7 @@ def sms_messages(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def stores(request):
     """جست‌وجو/فهرستِ فروشگاه‌ها (بخشِ ۵) — نام/مالک/موبایل/ایمیل، وضعیتِ
     فروشگاه، وضعیتِ اشتراک، پلن، صنف، بازه‌ی تاریخِ ایجاد."""
@@ -675,7 +679,7 @@ def stores(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_detail(request, store_public_id):
     from apps.notifications.services import webpush_policy
     from apps.sms.services.balance_service import get_or_create_balance
@@ -719,7 +723,7 @@ def store_detail(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_suspend(request, store_public_id):
     from apps.stores.services.store_status_service import StoreStatusError, suspend_store
 
@@ -735,7 +739,7 @@ def store_suspend(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_activate(request, store_public_id):
     from apps.stores.services.store_status_service import StoreStatusError, activate_store
 
@@ -749,7 +753,7 @@ def store_activate(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_support_login(request, store_public_id):
     """ورودِ پشتیبانی (بخشِ ۷) — بلیتِ یک‌بارمصرف صادر و به میزبانِ مدیریتِ
     همان فروشگاه هدایت می‌کند، دقیقاً مثلِ ``apps.portal.views.enter_admin``
@@ -776,7 +780,7 @@ def store_support_login(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_extend_trial(request, store_public_id):
     from apps.subscriptions.services.subscription_service import SubscriptionError, extend_trial
 
@@ -804,7 +808,7 @@ def store_extend_trial(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_set_trial_end(request, store_public_id):
     from datetime import datetime
 
@@ -843,7 +847,7 @@ def store_set_trial_end(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_end_trial_now(request, store_public_id):
     from apps.subscriptions.services.subscription_service import SubscriptionError, end_trial_now
 
@@ -865,7 +869,7 @@ def store_end_trial_now(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_change_plan(request, store_public_id):
     """SUB-001 (بازبینیِ مستقلِ معماری، Repair 2): این یک overrideِ اپراتوریِ
     صریحِ مدیرِ پلتفرم است — نه یک مسیرِ جایگزینِ خریدِ مرچنت — پس بدونِ
@@ -900,7 +904,7 @@ def store_change_plan(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_extend_subscription(request, store_public_id):
     from datetime import timedelta
 
@@ -932,7 +936,7 @@ def store_extend_subscription(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_reinstate_financial_suspension(request, store_public_id):
     """F-08: lift a FINANCIAL suspension (caused by a full refund of the period in force). Platform superusers only (enforced
     again in the service), reason mandatory, audited on the store and on the platform log."""
@@ -962,7 +966,7 @@ def store_reinstate_financial_suspension(request, store_public_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def store_add_note(request, store_public_id):
     from .models import PlatformInternalNote
 
@@ -981,7 +985,7 @@ def store_add_note(request, store_public_id):
 
 # ---------------------------------------------------------------- کاربران و مالکین
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def users(request):
     from django.contrib.auth import get_user_model
     from django.db.models import Count
@@ -1014,7 +1018,7 @@ def users(request):
     return render(request, "portal/platform_admin/users.html", {"page": page, "query": query, "active_nav": "users"})
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def user_detail(request, user_id):
     from django.contrib.auth import get_user_model
 
@@ -1031,12 +1035,15 @@ def user_detail(request, user_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def user_activate(request, user_id):
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
     user = get_object_or_404(User, pk=user_id)
+    if not request.user.is_superuser and (user.is_staff or user.is_superuser):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied
     user.is_active = True
     user.save(update_fields=["is_active"])
     record_platform_audit_event(
@@ -1048,12 +1055,18 @@ def user_activate(request, user_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def user_suspend(request, user_id):
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
     user = get_object_or_404(User, pk=user_id)
+    if not request.user.is_superuser and (user.is_staff or user.is_superuser):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied
+    if user.is_superuser or user.pk == request.user.pk:
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied
     reason = (request.POST.get("reason") or "").strip()
     if not reason:
         messages.error(request, "دلیلِ تعلیقِ حساب الزامی است.")
@@ -1070,7 +1083,7 @@ def user_suspend(request, user_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def user_add_note(request, user_id):
     from django.contrib.auth import get_user_model
 
@@ -1093,7 +1106,7 @@ def user_add_note(request, user_id):
 
 # ---------------------------------------------------------------- پلن‌های اشتراک
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def plans(request):
     from apps.subscriptions.models import Plan
 
@@ -1177,7 +1190,7 @@ def _parse_formula_pricing(post, review):
     return {"free": False, "monthly": monthly, "discounts": discounts, "offered": offered, "keep_legacy": keep_legacy}, errors, echo
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def plan_form(request, plan_id=None):
     """ساختِ پلن + نسخه‌ی پیش‌نویسِ آن، یا افزودنِ یک نسخه‌ی تازه به پلنِ
     موجود — هرگز شرایطِ یک نسخه‌ی ``published`` را ویرایش نمی‌کند (ADR-63)؛
@@ -1361,7 +1374,7 @@ def plan_form(request, plan_id=None):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def plan_archive(request, plan_id):
     """بایگانی/بازگردانیِ پلن. بایگانی حتی برایِ پلنِ دارایِ مشترک مجاز است: فقط فروشِ تازه/نمایشِ عمومی بسته می‌شود و
     اشتراک‌ها، تمدیدها و دسترسیِ مشترکانِ فعلی دست‌نخورده می‌ماند."""
@@ -1379,7 +1392,7 @@ def plan_archive(request, plan_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def plan_version_publish(request, plan_id, version_id):
     from apps.subscriptions.models import PlanVersion
     from apps.subscriptions.services.plan_service import publish_plan_version
@@ -1407,7 +1420,7 @@ def _pricing_content_redirect(request):
     return redirect(f"{reverse('portal_platform_admin:pricing-content')}?tab={tab}")
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def pricing_content(request):
     """مدیریتِ متنِ نمایشیِ ماتریس، پرسش‌هایِ متداول و خدماتِ اختیاری. ساختارِ ردیف‌ها (دسته/اتصال/وضعیتِ پیاده‌سازی)
     از کد می‌آید و اینجا قابلِ‌ویرایش نیست؛ فقط عنوان/توضیح/ترتیب/نمایش. ردیفِ «پیاده نشده» هرگز عمومی نمی‌شود."""
@@ -1492,7 +1505,7 @@ def pricing_content(request):
 
 # ---------------------------------------------------------------- اشتراک فروشگاه‌ها
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def subscriptions(request):
     from apps.subscriptions.models import Plan
 
@@ -1522,7 +1535,7 @@ def subscriptions(request):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def subscription_cancel(request, subscription_id):
     from apps.subscriptions.services.subscription_service import cancel_immediately
 
@@ -1534,7 +1547,7 @@ def subscription_cancel(request, subscription_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def subscription_suspend(request, subscription_id):
     from apps.subscriptions.services.subscription_service import suspend_subscription
 
@@ -1549,7 +1562,7 @@ def subscription_suspend(request, subscription_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def subscription_resume(request, subscription_id):
     from apps.subscriptions.services.subscription_service import resume_subscription
 
@@ -1567,7 +1580,7 @@ def subscription_resume(request, subscription_id):
 
 # ---------------------------------------------------------------- پرداخت‌ها و فاکتورها
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payments(request):
     from apps.billing.models import SubscriptionInvoice
 
@@ -1588,7 +1601,7 @@ def payments(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_invoice_detail(request, invoice_id):
     from apps.billing.models import SubscriptionInvoice
 
@@ -1610,7 +1623,7 @@ def payment_invoice_detail(request, invoice_id):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_manual_add(request):
     """ثبتِ پرداختِ دستی (بخشِ ۱۱) — از همان مسیرِ واقعیِ ``confirmation_
     service.mark_invoice_paid_manually`` عبور می‌کند (نه یک رخدادِ حسابرسیِ
@@ -1649,7 +1662,7 @@ def payment_manual_add(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def billing_zibal_settings(request):
     """مسیرِ قدیمیِ زیبال (فقط برایِ لینک/نشانک‌هایِ قدیمی). **هیچ چیزی نمی‌نویسد**: منبعِ یگانه‌یِ پیکربندیِ
     همه‌یِ درگاه‌هایِ پلتفرم «درگاه‌هایِ پرداختِ پلتفرم» است. دسترسیِ کارمندِ پلتفرم پیش از ریدایرکت بررسی می‌شود
@@ -1661,7 +1674,7 @@ def billing_zibal_settings(request):
 
 # ------------------------------------------------- درگاه‌های پرداختِ پلتفرم (مدیریت یکپارچه)
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_gateways(request):
     """Platform Admin → درگاه‌های پرداخت: پیکربندی، فعال/غیرفعال‌سازی، آمادگی و خطاهای قابلِ‌اقدام.
 
@@ -1789,7 +1802,7 @@ def _attempt_rows(*, kind="", status="", provider="", query=""):
     return _MergedAttemptRows(parts)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_transactions(request):
     """همهٔ تراکنش‌های پلتفرم (اشتراک + بستهٔ پیامک): موفق، ناموفق، در انتظار، نیازمندِ اقدام. فقط‌خواندنی."""
     kind = (request.GET.get("kind") or "").strip()
@@ -1882,7 +1895,7 @@ def reconciliation_snapshot():
     }
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_reconciliation(request):
     snapshot = reconciliation_snapshot()
     totals = {
@@ -1899,7 +1912,7 @@ def payment_reconciliation(request):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_verify_now(request, kind, attempt_id):
     """بررسیِ دستیِ یک تلاش با verify سرور-به-سرور (همان مسیرِ بازگشت). هیچ موفقیتِ دستی/جعلی نمی‌سازد."""
     from apps.billing.models import SubscriptionPaymentAttempt
@@ -1926,7 +1939,7 @@ def payment_verify_now(request, kind, attempt_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_duplicate_action(request, kind, attempt_id, action):
     """پرداختِ تکراری (دو تلاش هر دو تسویه شدند): بازپرداخت از همان درگاه یا ثبتِ تسویه‌ی بیرونی. فقط مدیرِ مالیِ مجاز
     (همان گیتِ تأییدِ کارت‌به‌کارت)؛ هیچ اثری رویِ فاکتور/خریدِ اعمال‌شده ندارد و idempotent است."""
@@ -1958,7 +1971,7 @@ def payment_duplicate_action(request, kind, attempt_id, action):
     return redirect("portal_platform_admin:payment-reconciliation")
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_purchases(request):
     """خریدهای بستهٔ پیامک با اقدام‌های مالیِ ایمن: تکمیلِ دستی، لغو، بازپرداخت (با دفترِ اعتبار)."""
     from apps.billing.services import sms_purchase_payment_service
@@ -1976,7 +1989,7 @@ def sms_purchases(request):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_purchase_action(request, purchase_id, action):
     from apps.billing.services import sms_purchase_payment_service as svc
     from apps.sms.models import SmsPackagePurchase
@@ -2009,7 +2022,7 @@ def sms_purchase_action(request, purchase_id, action):
 
 # ------------------------------------------------- کارت‌به‌کارتِ پلتفرم: بررسیِ مالیِ ادعاها
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def manual_claims(request):
     """صفِ ادعاهایِ پرداختِ کارت‌به‌کارت. رسید مدرکِ پرداخت نیست؛ تأیید فقط با صورتحسابِ بانکیِ مستقل."""
     from apps.billing.models import PlatformManualPaymentClaim
@@ -2026,7 +2039,7 @@ def manual_claims(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def manual_claim_detail(request, claim_id):
     from apps.billing.models import PlatformManualPaymentClaim
     from apps.billing.services import manual_card_service as mcs
@@ -2046,7 +2059,7 @@ def manual_claim_detail(request, claim_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def manual_claim_action(request, claim_id, action):
     from apps.billing.models import PlatformManualPaymentClaim
     from apps.billing.services import manual_card_service as mcs
@@ -2069,7 +2082,7 @@ def manual_claim_action(request, claim_id, action):
     return redirect("portal_platform_admin:manual-claim-detail", claim_id=claim.pk)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def manual_claim_receipt(request, claim_id):
     """رسیدِ ادعا از ذخیره‌سازیِ خصوصی؛ فقط مدیرِ پلتفرمِ احرازشده؛ هرگز لینکِ عمومی/قابلِ‌حدس."""
     from django.http import FileResponse, Http404
@@ -2087,7 +2100,7 @@ def manual_claim_receipt(request, claim_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_invoice_refund(request, invoice_id):
     """بازپرداختِ فاکتور از مسیرِ کانونیکِ ``refund_service`` (مبلغِ قابلِ‌بازپرداخت، idempotent، حسابرسی‌شده). Providerهایِ
     بدونِ API بازپرداخت «در انتظارِ پردازشِ دستی» می‌مانند تا مدیر پس از انتقالِ واقعیِ پول آن را تکمیل کند."""
@@ -2125,7 +2138,7 @@ def payment_invoice_refund(request, invoice_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_refund_approve(request, refund_id):
     """Approve a refund request for MANUAL processing. Records the decision only: no provider/bank call, no money movement, no change
     to the subscription or SMS credits. The refund is completed later, separately, with a bank reference."""
@@ -2142,7 +2155,7 @@ def payment_refund_approve(request, refund_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_refund_reject(request, refund_id):
     from apps.billing.models import SubscriptionRefund
     from apps.billing.services import refund_service
@@ -2157,7 +2170,7 @@ def payment_refund_reject(request, refund_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def payment_refund_complete(request, refund_id):
     from apps.billing.models import SubscriptionRefund
     from apps.billing.services import refund_service
@@ -2178,7 +2191,7 @@ def payment_refund_complete(request, refund_id):
 
 # ---------------------------------------------------------------- بسته‌های پیامک
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_packages(request):
     from apps.sms.models import SmsPackage
 
@@ -2188,7 +2201,7 @@ def sms_packages(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_package_form(request, package_id=None):
     from apps.sms.models import SmsPackage
 
@@ -2237,7 +2250,7 @@ def sms_package_form(request, package_id=None):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_package_archive(request, package_id):
     from apps.sms.models import SmsPackage
 
@@ -2255,7 +2268,7 @@ def sms_package_archive(request, package_id):
 
 # ---------------------------------------------------------------- اعتبار پیامک فروشگاه‌ها
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_credits(request):
     from apps.sms.models import SmsBalance
 
@@ -2271,7 +2284,7 @@ def sms_credits(request):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_credit_adjust(request, store_public_id):
     from apps.sms.services.balance_service import InvalidAdjustmentError, adjust_credit
 
@@ -2301,7 +2314,7 @@ def sms_credit_adjust(request, store_public_id):
 
 # ---------------------------------------------------------------- گزارش ارسال پیامک
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def sms_logs(request):
     """Legacy URL for old bookmarks."""
     query = request.GET.urlencode()
@@ -2311,7 +2324,7 @@ def sms_logs(request):
 
 # ---------------------------------------------------------------- صنف‌ها و قالب‌ها
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def industries(request):
     from django.db.models import Count, Q
 
@@ -2357,7 +2370,7 @@ def industries(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 @require_POST
 def industry_review_suggestion(request, installation_id):
     from django.db import transaction
@@ -2381,7 +2394,7 @@ def industry_review_suggestion(request, installation_id):
     return redirect("portal_platform_admin:industries")
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def industry_author(request, template_id=None):
     import json
 
@@ -2426,7 +2439,7 @@ def industry_author(request, template_id=None):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def industry_detail(request, template_id):
     from apps.catalog.models import IndustryTemplate
 
@@ -2487,7 +2500,7 @@ def industry_detail(request, template_id):
 
 # ---------------------------------------------------------------- دامنه‌ها
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def domains(request):
     query = (request.GET.get("q") or "").strip()
     domain_type = (request.GET.get("domain_type") or "").strip()
@@ -2512,7 +2525,7 @@ def domains(request):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def domain_check(request, domain_id):
     from apps.stores.services.domain_verification_service import check_dns_verification, check_ssl_connection
 
@@ -2537,7 +2550,7 @@ def domain_check(request, domain_id):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def domain_set_primary(request, domain_id):
     """Platform staff can NOT make a custom domain the store's public address: that final confirmation belongs to the store owner
     (OTP step-up, ``domain_activation_flow``). Kept as a route so old bookmarks/forms get a clear answer instead of a 404."""
@@ -2550,7 +2563,7 @@ def domain_set_primary(request, domain_id):
     return redirect("portal_platform_admin:domains")
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def audit_log(request):
     """تاریخچه‌ی رخدادهای حسابرسیِ سطحِ پلتفرم (Section 13) — رخدادهای
     مختصِ یک Store (مثلِ ``store.handle_claimed``) هم این‌جا ثبت می‌شوند چون
@@ -2633,7 +2646,7 @@ def _build_template_factory_context(request, *, section_mode, page_title, page_s
     }
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def template_factory_master_studio(request):
     ctx = _build_template_factory_context(
         request,
@@ -2644,7 +2657,7 @@ def template_factory_master_studio(request):
     return render(request, "portal/platform_admin/template_factory_hub.html", ctx)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def template_factory_public_templates(request):
     ctx = _build_template_factory_context(
         request,
@@ -2655,7 +2668,7 @@ def template_factory_public_templates(request):
     return render(request, "portal/platform_admin/template_factory_hub.html", ctx)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def template_factory_gallery_admin(request):
     ctx = _build_template_factory_context(
         request,
@@ -2666,7 +2679,7 @@ def template_factory_gallery_admin(request):
     return render(request, "portal/platform_admin/template_factory_hub.html", ctx)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def template_factory_versions(request):
     ctx = _build_template_factory_context(
         request,

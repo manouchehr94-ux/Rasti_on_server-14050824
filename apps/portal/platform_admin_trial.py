@@ -4,7 +4,7 @@ Everything goes through the official engines (``trial_service``, ``plan_service`
 platform audit entries. The page is superuser-only like the rest of Platform Admin. Nothing here changes a running trial's end date."""
 
 from django.contrib import messages
-from django.contrib.auth.decorators import user_passes_test
+from .platform_access import platform_permission_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.shortcuts import redirect, render
@@ -111,7 +111,7 @@ def _history_rows(queryset):
     return queryset
 
 
-@user_passes_test(_is_platform_staff, login_url=_LOGIN)
+@platform_permission_required
 def trial_settings(request):
     plan = trial_service.ensure_trial_plan(actor=request.user)           # idempotent; also enforces «internal, not purchasable»
     version = trial_service.trial_plan_version()

@@ -132,6 +132,7 @@ STOREFRONT_LAYOUT_MANAGE = "storefront_layout.manage"
 COLLECTION_MANAGE = "collection.manage"
 
 STAFF_MANAGE = "staff.manage"
+STAFF_PROVISION = "staff.provision"  # explicit delegation, never a default staff role
 DOMAIN_MANAGE = "domain.manage"  # custom-domain management (owner portal); the admin «دامنه و آدرس» page is read-only + a link
 SUBSCRIPTION_MANAGE = "subscription.manage"  # coarse legacy key — kept for back-compat
 # Soft-deleting the whole Store is the single most destructive owner action.
@@ -187,7 +188,7 @@ ALL_PERMISSIONS = frozenset({
     AUDIT_LOG_VIEW,
     SETTINGS_MANAGE, PAYMENT_SETTINGS_MANAGE, SMS_SETTINGS_MANAGE, CONTENT_MANAGE, STOREFRONT_LAYOUT_MANAGE,
     COLLECTION_MANAGE,
-    STAFF_MANAGE, DOMAIN_MANAGE, SUBSCRIPTION_MANAGE, STORE_DELETE,
+    STAFF_MANAGE, STAFF_PROVISION, DOMAIN_MANAGE, SUBSCRIPTION_MANAGE, STORE_DELETE,
     SUBSCRIPTION_VIEW, SUBSCRIPTION_CHANGE, USAGE_VIEW,
     BILLING_VIEW, BILLING_ACCOUNT_MANAGE, BILLING_PAYMENT_MANAGE, SUBSCRIPTION_CANCEL,
 })
@@ -241,7 +242,25 @@ _OWNER_ONLY = frozenset({
 #: target role list this mirrors.
 ROLE_PERMISSIONS = {
     Role.OWNER: ALL_PERMISSIONS,
-    Role.ADMINISTRATOR: ALL_PERMISSIONS - _OWNER_ONLY,
+    Role.ADMINISTRATOR: frozenset({
+    DASHBOARD_VIEW,
+    PRODUCT_VIEW, PRODUCT_CREATE, PRODUCT_EDIT, PRODUCT_DELETE,
+    CATEGORY_MANAGE, BRAND_MANAGE, ATTRIBUTE_MANAGE, VARIANT_MANAGE, INVENTORY_MANAGE, MEDIA_MANAGE,
+    WAREHOUSE_VIEW, WAREHOUSE_MANAGE, TRANSFER_VIEW, TRANSFER_MANAGE, RESERVATION_VIEW,
+    SHIPPING_SETTINGS_VIEW, SHIPPING_SETTINGS_MANAGE, TAX_SETTINGS_VIEW, TAX_SETTINGS_MANAGE,
+    IMPORT_EXPORT_VIEW, IMPORT_EXPORT_MANAGE,
+    CUSTOMER_NOTE_MANAGE, CUSTOMER_TAG_MANAGE, CUSTOMER_SEGMENT_VIEW, CUSTOMER_SEGMENT_MANAGE, CUSTOMER_EXPORT,
+    ORDER_VIEW, ORDER_STATUS_CHANGE, ORDER_CONFIRM_COD_PAYMENT, ORDER_REVIEW_CARD_TRANSFER,
+    CUSTOMER_VIEW, CUSTOMER_EDIT,
+    REPORTS_VIEW, COUPON_VIEW, DISCOUNT_MANAGE,
+    RETURN_VIEW, RETURN_MANAGE, REFUND_VIEW, REFUND_MANAGE,
+    AUDIT_LOG_VIEW,
+    SETTINGS_MANAGE, PAYMENT_SETTINGS_MANAGE, SMS_SETTINGS_MANAGE, CONTENT_MANAGE, STOREFRONT_LAYOUT_MANAGE,
+    COLLECTION_MANAGE,
+    STAFF_MANAGE, DOMAIN_MANAGE, SUBSCRIPTION_MANAGE, STORE_DELETE,
+    SUBSCRIPTION_VIEW, SUBSCRIPTION_CHANGE, USAGE_VIEW,
+    BILLING_VIEW, BILLING_ACCOUNT_MANAGE, BILLING_PAYMENT_MANAGE, SUBSCRIPTION_CANCEL,
+    }) - _OWNER_ONLY,
     Role.CATALOG_MANAGER: frozenset({DASHBOARD_VIEW, REPORTS_VIEW}) | _CATALOG_READ_WRITE,
     Role.ORDER_MANAGER: frozenset({DASHBOARD_VIEW, REPORTS_VIEW}) | _ORDER_READ_WRITE,
     Role.CONTENT_EDITOR: frozenset({DASHBOARD_VIEW}) | _CONTENT_READ_WRITE,
@@ -271,7 +290,7 @@ def get_active_membership(user, store):
     never grant access. Exactly one row can ever match, since
     ``StoreMembership`` enforces ``uniq_membership_per_store_user``.
     """
-    if store is None or user is None or not getattr(user, "is_authenticated", False):
+    if store is None or user is None or not getattr(user, "is_authenticated", False) or not user.is_active:
         return None
     return StoreMembership.objects.filter(
         store=store, user=user, status=StoreMembership.MembershipStatus.ACTIVE
@@ -292,9 +311,24 @@ def membership_has_permission(membership, permission):
     """Whether an already-looked-up ``membership`` (may be ``None``) grants
     ``permission``. Avoids a second query when a caller (the ``staff_required``
     decorator) already resolved the membership once for this request."""
-    if membership is None:
-        return False
-    return permission in ROLE_PERMISSIONS.get(membership.role, frozenset())
+    return permission in effective_permissions(membership)
+
+
+def effective_permissions(membership):
+    if membership is None or membership.status != StoreMembership.MembershipStatus.ACTIVE:
+        return frozenset()
+    if membership.role == Role.OWNER:
+        return ALL_PERMISSIONS
+    snapshot = membership.permission_snapshot
+    if snapshot is None:
+        return ROLE_PERMISSIONS.get(membership.role, frozenset())
+    if not isinstance(snapshot, list) or any(not isinstance(key, str) for key in snapshot):
+        return frozenset()
+    return (frozenset(snapshot) & ALL_PERMISSIONS) - _OWNER_ONLY
+
+
+def assignable_permissions():
+    return ALL_PERMISSIONS - _OWNER_ONLY
 
 
 def user_has_permission(user, store, permission):

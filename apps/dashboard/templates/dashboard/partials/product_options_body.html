@@ -404,10 +404,10 @@
                   <label>بارکد</label>
                   <input name="variant_{{ variant.pk }}_barcode" value="{{ variant.barcode }}" dir="ltr">
                 </div>
-                <div class="field" style="margin-bottom:0;min-width:100px">
+                {% if can_view_variant_cost %}<div class="field" style="margin-bottom:0;min-width:100px">
                   <label>بهایِ تمام‌شده</label>
                   <input name="variant_{{ variant.pk }}_cost" value="{% if variant.cost %}{{ variant.cost|stringformat:'d' }}{% endif %}" dir="ltr" inputmode="numeric">
-                </div>
+                </div>{% endif %}
                 <div class="field" style="margin-bottom:0;min-width:130px">
                   <label>دسته‌ی مالیاتی</label>
                   <select name="variant_{{ variant.pk }}_tax_class">

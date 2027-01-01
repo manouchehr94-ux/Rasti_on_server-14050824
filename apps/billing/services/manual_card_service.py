@@ -84,6 +84,10 @@ def sniff_receipt(data: bytes) -> str:
 
 def can_review(user) -> bool:
     """مدیرِ مالیِ مجاز: کاربرِ فعال، staff و superuser با دسترسیِ صریح. (لایه‌ی دوم: ویوها هم superuser می‌خواهند.)"""
+    from apps.portal.platform_access import has_managed_profile, capability_allowed
+    if user is not None and has_managed_profile(user):
+        from apps.stores.services.domain_center_service import is_platform_identity
+        return capability_allowed(user, "billing.review_manual_payments") and is_platform_identity(user)
     return bool(user is not None and user.is_authenticated and user.is_active and user.is_staff and user.is_superuser
                 and user.has_perm(APPROVE_PERMISSION))
 

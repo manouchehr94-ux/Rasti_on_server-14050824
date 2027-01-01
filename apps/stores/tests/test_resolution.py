@@ -754,3 +754,28 @@ class DevStorefrontUrlFollowsTheRequestPortTests(TestCase):
         request = RequestFactory().get("/", HTTP_HOST="x.rastisi.localhost")
         self.assertEqual(resolve_storefront_url_for_store(self.store, request), "http://code123.rastisi.localhost/")
         self.assertEqual(resolve_storefront_url_for_store(self.store), "http://code123.rastisi.localhost:8000/")
+
+class RequestScopedResolutionCacheTests(SimpleTestCase):
+    @override_settings(ALLOWED_HOSTS=["testserver", "localhost"])
+    def test_cache_is_host_bound_and_never_shared_between_requests(self):
+        from unittest.mock import patch
+        from django.test import RequestFactory
+        from apps.stores.resolution import resolve_store_for_admin_request
+
+        first, second = object(), object()
+        factory = RequestFactory()
+        request = factory.get("/", HTTP_HOST="testserver")
+        with patch("apps.stores.resolution.resolve_store_for_admin_host", return_value=None), \
+             patch("apps.stores.resolution.resolve_store_for_hostname_or_none",
+                   side_effect=[first, second, None]) as resolver:
+            self.assertIs(resolve_store_for_request(request), first)
+            self.assertIs(resolve_store_for_admin_request(request), first)
+            self.assertIs(resolve_store_for_admin_request(request), first)
+            self.assertEqual(resolver.call_count, 1)
+            request.META["HTTP_HOST"] = "localhost"
+            self.assertIs(resolve_store_for_admin_request(request), second)
+            self.assertEqual(resolver.call_count, 2)
+            fresh = factory.get("/", HTTP_HOST="testserver")
+            self.assertIsNone(resolve_store_for_admin_request(fresh))
+            self.assertIsNone(resolve_store_for_admin_request(fresh))
+            self.assertEqual(resolver.call_count, 3)

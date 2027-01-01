@@ -37,6 +37,9 @@ ALL_PERMS = (CATALOG, TEMPLATES, DELIVERY, SENDERS, TESTS)
 
 
 def has_platform_perm(user, codename: str) -> bool:
+    from .platform_access import capability_allowed, has_managed_profile
+    if has_managed_profile(user):
+        return capability_allowed(user, f"notification.{codename}")
     return bool(user.is_authenticated and user.is_active and user.is_staff
                 and (user.is_superuser or user.has_perm(f"notifications.{codename}")))
 

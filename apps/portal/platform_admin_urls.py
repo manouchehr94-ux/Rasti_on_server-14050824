@@ -1,3 +1,6 @@
+from . import platform_team_views
+from apps.stores.password_setup import password_setup
+from apps.stores.access_sessions import account_security
 from django.urls import path
 
 from apps.notifications.inbox_views import VIEWS_PLAT, url_patterns as _inbox_patterns
@@ -15,6 +18,8 @@ from apps.storefront_builder import platform_master_views
 app_name = "portal_platform_admin"
 
 urlpatterns = [
+    path("password-setup/", password_setup, name="password-setup"),
+    path("account-security/", account_security, name="account-security"),
     *_inbox_patterns(VIEWS_PLAT),     # صندوقِ اعلانِ مدیرانِ پلتفرم (همان پیاده‌سازیِ مشترک)
     path("", views.home, name="home"),
     path("login/", views.login_view, name="login"),
@@ -35,6 +40,12 @@ urlpatterns = [
     path("stores/<uuid:store_public_id>/add-note/", views.store_add_note, name="store-add-note"),
 
     # --- کاربران ---
+    path("team/provision/", platform_team_views.team_manage, name="team-provision"),
+    path("team/", platform_team_views.team_manage, name="team-manage"),
+    path("team/workspace/", platform_team_views.team_home, name="team-home"),
+    path("team/adopt/<int:user_id>/", platform_team_views.team_adopt, name="team-adopt"),
+    path("team/<int:pk>/reset-password/", platform_team_views.team_reset_password, name="team-reset-password"),
+    path("team/<int:pk>/", platform_team_views.team_edit, name="team-edit"),
     path("users/", views.users, name="users"),
     path("users/<int:user_id>/", views.user_detail, name="user-detail"),
     path("users/<int:user_id>/activate/", views.user_activate, name="user-activate"),

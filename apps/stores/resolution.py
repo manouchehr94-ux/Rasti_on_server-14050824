@@ -309,7 +309,14 @@ def resolve_store_for_request(request):
         raw_host = request.get_host()
     except DisallowedHost:
         return None
-    return resolve_store_for_hostname_or_none(raw_host)
+    cached = getattr(request, "_public_host_store_resolution", None)
+    if cached is not None and cached[0] == raw_host:
+        return cached[1]
+    store = resolve_store_for_hostname_or_none(raw_host)
+    # A host's tenant decision is stable within one HTTP request. Do not
+    # reuse mutable request.store or cache this decision across requests.
+    request._public_host_store_resolution = (raw_host, store)
+    return store
 
 
 def resolve_store_for_service(request) -> Store:
@@ -466,14 +473,15 @@ def resolve_store_for_admin_request(request):
     except DisallowedHost:
         return None
 
+    cached = getattr(request, "_admin_host_store_resolution", None)
+    if cached is not None and cached[0] == raw_host:
+        return cached[1]
     admin_store = resolve_store_for_admin_host(raw_host)
-    if admin_store is not None:
-        return admin_store
-
-    if _is_development_host(_strip_port(raw_host).lower()):
-        return resolve_store_for_request(request)
-
-    return None
+    if admin_store is None and _is_development_host(_strip_port(raw_host).lower()):
+        admin_store = resolve_store_for_request(request)
+    # Host validation and the narrow development allowlist remain unchanged.
+    request._admin_host_store_resolution = (raw_host, admin_store)
+    return admin_store
 
 
 # ---------------------------------------------------------------------------

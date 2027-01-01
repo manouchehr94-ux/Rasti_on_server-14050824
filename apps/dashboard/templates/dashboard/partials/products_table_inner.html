@@ -2,17 +2,17 @@
 {% load persian dashboard_extras %}
 <form id="bulkProductForm" hx-post="{% url 'dashboard:product-bulk-action' %}" hx-target="#productsTableWrap" hx-swap="innerHTML">
   {% csrf_token %}
-  {% if can_view_products %}
+  {% if can_edit_products or can_delete_products %}
   <div class="bulk-toolbar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
     <select class="inp" name="bulk_action" style="width:170px">
       <option value="">اکشن گروهی...</option>
-      <option value="activate">فعال‌سازی</option>
+      {% if can_edit_products %}<option value="activate">فعال‌سازی</option>
       <option value="deactivate">غیرفعال‌سازی</option>
       <option value="draft">انتقال به پیش‌نویس</option>
       <option value="assign-category">تغییر دسته‌بندی</option>
       <option value="assign-tax-class">اختصاصِ دسته‌ی مالیاتی</option>
       <option value="clear-tax-class">بازگشت به دسته‌ی مالیاتیِ پیش‌فرض</option>
-      <option value="delete">حذف</option>
+      {% endif %}{% if can_delete_products %}<option value="delete">حذف</option>{% endif %}
     </select>
     <select class="inp" name="bulk_category" style="width:190px">
       <option value="">— دسته‌بندی مقصد —</option>
@@ -101,7 +101,7 @@
         <td role="cell" data-label="عملیات">
           <div class="products-actions">
             <div class="products-primary-actions">
-              <a class="btn btn-sm products-icon-action" title="ویرایش" aria-label="ویرایش" href="{% url 'dashboard:product-edit' product.pk %}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""></a>
+              {% if can_edit_products %}<a class="btn btn-sm products-icon-action" title="ویرایش" aria-label="ویرایش" href="{% url 'dashboard:product-edit' product.pk %}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""></a>{% endif %}
               {% if product.product_type == "variable" %}
               <a class="btn btn-sm btn-primary" title="پیکربندیِ تنوع‌ها" href="{% url 'dashboard:product-options' product.pk %}"><img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt=""> تنوع‌ها</a>
               {% endif %}
@@ -111,7 +111,7 @@
               <div class="products-secondary-actions">
                 <a class="btn btn-sm" href="{% url 'dashboard:product-preview' product.pk %}" target="_blank" rel="noopener"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> پیش‌نمایش</a>
                 <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""> تصاویر</button>
-                <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:product-delete' product.pk %}" hx-target="#productsTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ product.name }}» مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذف</button>
+{% if can_delete_products %}                <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:product-delete' product.pk %}" hx-target="#productsTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ product.name }}» مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذف</button>{% endif %}
               </div>
             </details>
           </div>
@@ -129,7 +129,7 @@
           <div style="text-align:center;color:var(--muted);padding:36px 16px">
             <p style="font-size:15px;margin:0 0 6px"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> هنوز کالایی ثبت نشده است.</p>
             <p style="margin:0 0 14px;font-size:12.5px">اولین کالای فروشگاه را اضافه کنید تا در همین‌جا نمایش داده شود.</p>
-            <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودنِ اولین کالا</a>
+{% if can_create_products %}            <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودنِ اولین کالا</a>{% endif %}
           </div>
           {% endif %}
         </td>

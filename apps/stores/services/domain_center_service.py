@@ -83,6 +83,9 @@ def is_platform_identity(user) -> bool:
 
 
 def allowed(user, permission: str) -> bool:
+    from apps.portal.platform_access import capability_allowed, has_managed_profile
+    if has_managed_profile(user):
+        return capability_allowed(user, permission) and is_platform_identity(user)
     return bool(
         getattr(user, "is_authenticated", False) and getattr(user, "is_active", False) and user.is_staff
         and user.has_perm(permission) and is_platform_identity(user)

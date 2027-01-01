@@ -651,3 +651,18 @@ class PublicSiteSetting(models.Model):
 
     def __str__(self):
         return self.key
+
+
+class PlatformTeamAccess(models.Model):
+    """Explicit platform privileges; never promotes a user to superuser."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    permissions = models.JSONField(default=list)
+    enabled = models.BooleanField(default=True)
+    session_epoch = models.PositiveBigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PlatformAccessPreset(models.Model):
+    """Named, copy-on-assignment platform access profiles."""
+    name = models.CharField(max_length=80, unique=True)
+    permissions = models.JSONField(default=list)

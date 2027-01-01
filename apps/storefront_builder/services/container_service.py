@@ -1388,7 +1388,9 @@ def change_container_layout(container: StorefrontContainer, layout_key: str) -> 
         raise ContainerLayoutError("این چیدمان قفل است — ابتدا قفل آن را باز کنید")
 
     cells = list(
-        StorefrontCell.objects.select_for_update()
+        # PostgreSQL cannot lock the nullable section side of this join.
+        # The owning container and its cells are the mutation lock targets.
+        StorefrontCell.objects.select_for_update(of=("self",))
         .filter(container=container)
         .select_related("section")
         .prefetch_related("blocks")

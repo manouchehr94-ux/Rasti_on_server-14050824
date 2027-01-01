@@ -1,0 +1,9 @@
+{% extends "portal/platform_admin/base.html" %}
+{% block title %}ویرایش دسترسی{% endblock %}
+{% block content %}
+<h1>دسترسی‌های {{ row.user.get_full_name|default:row.user.username }}</h1>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post" class="pa-card">{% csrf_token %}<label><input type="checkbox" name="enabled" {% if row.enabled %}checked{% endif %}> حساب فعال است</label>
+{% include "access/permission_picker.html" %}<label>ذخیره به‌عنوان الگوی دسترسی (اختیاری) <input name="preset_name" maxlength="80" class="pa-input"></label><button class="pa-btn pa-primary">ذخیره</button> <a href="{% url 'portal_platform_admin:team-manage' %}">بازگشت</a></form>
+<form method="post" action="{% url 'portal_platform_admin:team-reset-password' row.pk %}" class="pa-card">{% csrf_token %}<p>بازنشانی رمز، نشست‌های فعلی کاربر را می‌بندد و تغییر رمز را در اولین ورود اجباری می‌کند.</p><button type="submit" class="pa-btn" onclick="return confirm('رمز کاربر بازنشانی شود؟')">بازنشانی رمز و خروج نشست‌ها</button></form>
+{% endblock %}

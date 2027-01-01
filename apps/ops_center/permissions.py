@@ -42,6 +42,9 @@ def user_has_ops_permission(user, flag: str = "can_view_ops") -> bool:
         return False
     if user.is_superuser:
         return True
+    from apps.portal.platform_access import capability_allowed, has_managed_profile
+    if has_managed_profile(user):
+        return capability_allowed(user, "ops.can_view_ops") and capability_allowed(user, f"ops.{flag}")
     try:
         perm = user.ops_permission
     except OpsOperatorPermission.DoesNotExist:

@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load platform_admin_ui %}
 {% block title %}رویدادها و قالب‌های اعلان{% endblock %}
 {% block content %}
 <div class="pa-pagehead"><div><h1>رویدادها و قالب‌های اعلان</h1><p>فهرستِ کاملِ رویدادها. قالبِ پیش‌فرضِ پلتفرم برای همه‌ی فروشگاه‌ها مؤثر است مگر فروشگاه آن را بازنویسی کند (مگر «قفل» باشد).</p></div></div>
@@ -12,7 +13,7 @@
       <td>{{ row.audience }}</td>
       <td>{% if row.event.sender == 'platform' %}راستی‌سی{% else %}دامنه‌ی فروشگاه{% endif %}</td>
       <td>{% if row.locked %}<span class="pa-badge pa-warn">قفل</span>{% else %}—{% endif %}</td>
-      <td class="pa-actcol"><a class="pa-btn" href="{% url 'portal_platform_admin:notification-platform-template' row.event.key %}">ویرایش</a></td>
+      <td class="pa-actcol">{% pa_can "notification-platform-template" as can_template %}{% if can_template %}<a class="pa-btn" href="{% url 'portal_platform_admin:notification-platform-template' row.event.key %}">ویرایش</a>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>

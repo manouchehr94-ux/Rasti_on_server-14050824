@@ -1,7 +1,7 @@
 """Host-isolated public marketing photo administration (not Store media)."""
 
 from django.contrib import messages
-from django.contrib.auth.decorators import user_passes_test
+from .platform_access import platform_permission_required
 from django.shortcuts import redirect, render
 from django.templatetags.static import static
 from django.views.decorators.http import require_POST
@@ -25,7 +25,7 @@ def _slot_labels():
     return dict(PublicSitePhoto.SLOT_CHOICES)
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def public_photos(request):
     overrides = {photo.slot: photo for photo in PublicSitePhoto.objects.all()}
     rows = []
@@ -43,7 +43,7 @@ def public_photos(request):
     )
 
 
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def public_photo_edit(request, slot):
     labels = _slot_labels()
     if slot not in labels:
@@ -82,7 +82,7 @@ def public_photo_edit(request, slot):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+@platform_permission_required
 def public_photo_reset(request, slot):
     labels = _slot_labels()
     if slot not in labels:

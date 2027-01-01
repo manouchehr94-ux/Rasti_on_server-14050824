@@ -1,3 +1,6 @@
+from .access_views import staff_permissions, staff_provision
+from apps.stores.password_setup import password_setup
+from apps.stores.access_sessions import account_security
 from django.urls import path, register_converter
 
 from apps.storefront_builder import master_factory
@@ -60,6 +63,8 @@ VISION_STUDIO_ROUTES = [
 ]
 
 urlpatterns = [
+    path("password-setup/", password_setup, name="password-setup"),
+    path("account-security/", account_security, name="account-security"),
     path("login/", views.admin_login, name="login"),
     path("handoff/<str:token>/", views.consume_admin_handoff, name="handoff"),
     path("exit-support-mode/", views.exit_support_mode, name="exit-support-mode"),
@@ -522,6 +527,8 @@ urlpatterns = [
     path("footer/payment-logos/<int:pk>/toggle/", views.footer_payment_logo_toggle, name="footer-payment-logo-toggle"),
 
     # --- اعضای تیم (Staff / Membership) ---
+    path("staff/<int:pk>/permissions/", staff_permissions, name="staff-permissions"),
+    path("staff/provision/", staff_provision, name="staff-provision"),
     path("staff/", views.staff_list, name="staff-list"),
     path("staff/add/", views.staff_add, name="staff-add"),
     path("staff/<int:pk>/role/", views.staff_change_role, name="staff-change-role"),

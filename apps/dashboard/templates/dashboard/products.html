@@ -105,10 +105,10 @@
         ورود گروهی کالاها
       </a>
       {% endif %}
-      <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm">
+      {% if can_create_products %}<a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm">
         <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0295"><image href="{% premium_icon_url 'RS-0295' %}" x="0" y="0" width="24" height="24"/></svg>
         افزودن کالای جدید
-      </a>
+      </a>{% endif %}
     </div>
   </div>
   <div id="productsTableWrap">

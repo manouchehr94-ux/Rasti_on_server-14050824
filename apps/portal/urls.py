@@ -1,3 +1,4 @@
+from apps.stores.password_setup import password_setup
 from django.urls import path
 
 from . import views, captcha_views
@@ -5,6 +6,7 @@ from . import views, captcha_views
 app_name = "portal"
 
 urlpatterns = [
+    path("password-setup/", password_setup, name="password-setup"),
     path("security/altcha/<str:action>/", captcha_views.challenge, name="altcha-challenge"),
     # Public marketing site (Section A)
     path("", views.home, name="home"),
