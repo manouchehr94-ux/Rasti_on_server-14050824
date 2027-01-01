@@ -689,3 +689,44 @@ Base GitHub main: `3b3aab6287e933e8c5ce8ac048115bf3de4858c4`, tree `0773cc94d45f
 - Parent PR head `b58ba183389adad6a85bcc4d551414ffb719c3c8`. Merchant reported that the physical-shipping option was hidden under advanced pricing settings. Move the single existing bound `requires_shipping` control into the visible SEO/publication step immediately after publication status; use the existing labelled checkbox design, retain the model/form default True, preserve existing stored False/True on edit and explicit unchecked state on invalid POST. Field-error tab mapping follows the control. No data rewrite, migration, new logistics logic, or change to shipping cost calculation.
 - Isolated full-page draft/create/edit tests, existing wizard and logistics tests, and cart weight/digital/mixed shipping tests: 27/27 passed. The first run had two errors in new test expectations because the fixture used a root category rather than a selectable child leaf; corrected the fixture and reran the entire selection. Independent widget/default/step checks (6) and Django system/migration-state checks passed.
 - Previous exact-head CI 53160025468 fast tier caught the platform-logo stylesheet selector missing its `.pa` namespace. Scope the rule to the platform admin body without altering the existing tests or logo dimensions; local CSS contract and logo suites passed 13/13. New exact-head official CI and owner acceptance required. No merge or deployment.
+
+## 2027-01-01 — User access management (development candidate)
+
+- Isolated branch: `codex/user-access-management`, based on verified GitHub main
+  `366f705857f031ecf91f0e01ea071b800a8b1830` (PR #87 merge).
+- Added merchant permission snapshots/presets, explicitly delegated provisioning,
+  first-password setup, and platform team accounts with method-aware permission
+  registry. Existing member role authority and tenant boundaries preserved.
+- Design, migration/rollback constraints and remaining gates:
+  [USER_ACCESS_MANAGEMENT.md](security/USER_ACCESS_MANAGEMENT.md).
+- First focused regression run: 178 tests passed before subsequent candidate
+  refinements. Registry classification: 2 tests passed. Final focused suite:
+  189/189 passed on SQLite including both new migrations, system check and
+  permission tests. GitHub CI, PostgreSQL, browser QA and independent review
+  remain required; no production changes.
+
+## 2027-01-01 — User access management, granular operation and session follow-up (candidate)
+
+- Same isolated branch and main base. Explicit frozen merchant route/operation
+  registry, canonical legacy aliases and future opt-in policy; granular
+  price/stock/publication/cost controls, imported-product intent validation,
+  and settings-section access. Platform ordinary operations now use explicit
+  method/action keys and secondary capabilities; protected owner operations
+  retain independent authorization.
+- Platform reusable presets and explicit legacy-account adoption; owner-only
+  account reset, self password changes and tracked-session revocation, session
+  generations prevent previously suspended credentials from reviving.
+  Additive migrations stores 0037–0038 and portal 0022–0023. No production
+  data changes, no merge or deployment. See
+  [USER_ACCESS_MANAGEMENT.md](security/USER_ACCESS_MANAGEMENT.md).
+- Local checkpoint `6220db4fb4ec58c7b537f0991a18f40c48e2603d`: 19/19
+  focused tests in SQLite and PostgreSQL 16.2. Additional exact-tree focused,
+  browser and full regression runs are required before the candidate may be
+  declared complete. GitHub Draft PR and CI only authorized by owner; merge
+  and production release remain expressly unauthorized.
+- Checkpoint `b072fa8ca52c36ea9a01ffbfd1ad5daa222e1dac`: 65/65
+  focused tests independently passed on SQLite and PostgreSQL 16.2.
+  Subsequent granular form/R4 sub-action coverage and write classification
+  for draft-creating GET require exact-tree verification; the Chromium
+  acceptance script exercises managed platform login and merchant access
+  picker. Full regression and GitHub CI remain separate gates.

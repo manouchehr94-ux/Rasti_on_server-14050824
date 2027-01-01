@@ -72,7 +72,7 @@
   <a href="?status=revoked" class="{% if filters.status == 'revoked' %}on{% endif %}"><b>{{ summary.revoked }}</b><span>لغوشده</span></a>
 </div>
 
-<p class="team-help">عضوِ جدید با <b>شمارهٔ موبایل و کدِ پیامکی</b> از صفحهٔ ورودِ راستیسی وارد می‌شود: <span dir="ltr">{{ login_url }}</span> — بدونِ ساختنِ فروشگاهِ تازه و بدونِ رمز عبور. پیامکِ دعوت به‌صورت خودکار ارسال نمی‌شود.</p>
+<p class="team-help">عضوِ جدید با <b>شمارهٔ موبایل و کدِ پیامکی</b> از صفحهٔ ورودِ راستیسی وارد می‌شود: <span dir="ltr">{{ login_url }}</span> — بدونِ ساختنِ فروشگاهِ تازه؛ اعضای تازه در اولین ورود رمز شخصی تعیین می‌کنند. پیامکِ دعوت به‌صورت خودکار ارسال نمی‌شود.</p>
 
 <form method="get" class="team-filter" role="search">
   <input type="search" name="q" value="{{ filters.q }}" class="form-input" placeholder="جست‌وجوی شماره، نام یا ایمیل" aria-label="جست‌وجوی اعضا">
@@ -118,6 +118,7 @@
       <td>
         <div class="team-actions">
         {% if membership.role != "owner" and membership.status == "active" and membership.user_id != current_user_id %}
+          <a class="btn btn-sm" href="{% url 'dashboard:staff-permissions' membership.pk %}">دسترسی‌های دقیق</a>
           <form method="post" action="{% url 'dashboard:staff-change-role' membership.pk %}">
             {% csrf_token %}
             <select name="role" class="form-select" style="height:32px;padding:2px 6px" aria-label="نقش {{ membership.user.username }}">

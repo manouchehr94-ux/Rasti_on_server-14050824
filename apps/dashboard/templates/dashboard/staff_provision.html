@@ -1,0 +1,11 @@
+{% extends "dashboard/base_admin.html" %}
+{% block page_title %}ثبت کاربر جدید{% endblock %}
+{% block content %}<div class="card"><div class="card-body">
+<h2>ثبت عضو جدید</h2><p>فقط دسترسی‌هایی را می‌توانید واگذار کنید که خودتان دارید.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post">{% csrf_token %}
+<label>شماره موبایل <input required name="phone" class="form-input" inputmode="tel" dir="ltr"></label>
+<label>نام و نام خانوادگی <input name="full_name" maxlength="60" class="form-input"></label>
+{% include "access/permission_picker.html" %}{% include "access/operation_picker.html" %}
+<button class="btn btn-primary">ثبت کاربر</button></form></div></div>
+{% endblock %}

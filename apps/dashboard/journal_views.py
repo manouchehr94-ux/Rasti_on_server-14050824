@@ -125,6 +125,9 @@ def _after_save(request, post, publish_requested):
 @permission_required(CONTENT_MANAGE)
 def journal_create(request):
     if request.method == "POST":
+        from .operation_registry import semantic_allowed
+        if request.POST.get("action") == "publish" and not semantic_allowed(request.store_membership, "field.storefront.publish"):
+            return render(request, "dashboard/403.html", status=403)
         form = JournalPostForm(request.POST, request.FILES, store=request.store)
         if form.is_valid():
             post = form.save()  # published_at stays None: a new article is always a draft
@@ -140,6 +143,9 @@ def journal_create(request):
 def journal_edit(request, pk):
     post = get_object_or_404(BlogPost, pk=pk, store=request.store)
     if request.method == "POST":
+        from .operation_registry import semantic_allowed
+        if (post.published_at is not None or request.POST.get("action") == "publish") and not semantic_allowed(request.store_membership, "field.storefront.publish"):
+            return render(request, "dashboard/403.html", status=403)
         form = JournalPostForm(request.POST, request.FILES, instance=post, store=request.store)
         if form.is_valid():
             post = form.save()

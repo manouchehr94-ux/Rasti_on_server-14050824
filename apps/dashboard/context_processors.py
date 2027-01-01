@@ -30,7 +30,7 @@ from apps.stores.authorization import (
     INVENTORY_MANAGE,
     MEDIA_MANAGE,
     ORDER_VIEW,
-    PRODUCT_VIEW,
+    PRODUCT_VIEW, PRODUCT_CREATE, PRODUCT_EDIT, PRODUCT_DELETE,
     REFUND_VIEW,
     REPORTS_VIEW,
     RESERVATION_VIEW,
@@ -39,7 +39,7 @@ from apps.stores.authorization import (
     SHIPPING_SETTINGS_MANAGE,
     SHIPPING_SETTINGS_VIEW,
     BILLING_VIEW,
-    STAFF_MANAGE,
+    STAFF_MANAGE, STAFF_PROVISION,
     STOREFRONT_LAYOUT_MANAGE,
     SUBSCRIPTION_CHANGE,
     SUBSCRIPTION_VIEW,
@@ -62,8 +62,19 @@ def merchant_permissions(request):
     membership = getattr(request, "store_membership", None)
     if membership is None:
         return {}
+    from .operation_registry import ROUTES, BASELINE_ROUTES, effective_operations, route_key, SETTINGS_SECTIONS, semantic_allowed
+    from apps.stores.models import StoreMembership
+    ops = effective_operations(membership)
+    visible_routes = frozenset(name for name, row in ROUTES.items() if (
+        membership.role == StoreMembership.Role.OWNER or (not row[3] and (
+            name in BASELINE_ROUTES if membership.operation_snapshot is None else route_key(name, "GET") in ops))))
     return {
+        "can_operation_routes": visible_routes,
+        "can_settings_sections": frozenset(name for name in SETTINGS_SECTIONS if semantic_allowed(membership, f"section.settings.{name}")),
         "can_view_products": membership_has_permission(membership, PRODUCT_VIEW),
+        "can_create_products": membership_has_permission(membership, PRODUCT_CREATE),
+        "can_edit_products": membership_has_permission(membership, PRODUCT_EDIT),
+        "can_delete_products": membership_has_permission(membership, PRODUCT_DELETE),
         "can_manage_categories": membership_has_permission(membership, CATEGORY_MANAGE),
         "can_manage_brands": membership_has_permission(membership, BRAND_MANAGE),
         "can_manage_attributes": membership_has_permission(membership, ATTRIBUTE_MANAGE),
@@ -80,6 +91,7 @@ def merchant_permissions(request):
         ),
         "can_manage_collections": membership_has_permission(membership, COLLECTION_MANAGE),
         "can_manage_media": membership_has_permission(membership, MEDIA_MANAGE),
+        "can_provision_staff": membership_has_permission(membership, STAFF_PROVISION),
         "can_manage_staff": membership_has_permission(membership, STAFF_MANAGE),
         "can_manage_inventory": membership_has_permission(membership, INVENTORY_MANAGE),
         "can_view_coupons": (

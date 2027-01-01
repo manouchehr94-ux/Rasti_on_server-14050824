@@ -5,7 +5,7 @@
 from datetime import date
 
 from django.contrib import messages
-from django.contrib.auth.decorators import user_passes_test
+from .platform_access import platform_permission_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -38,7 +38,7 @@ def _schema_from_post(post):
     return schema
 
 
-@user_passes_test(_is_platform_staff, login_url=_LOGIN)
+@platform_permission_required
 def features(request):
     rows = []
     for f in PricingFeature.objects.select_related("entitlement").order_by("category", "display_order", "key"):
@@ -48,7 +48,7 @@ def features(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url=_LOGIN)
+@platform_permission_required
 def feature_form(request, feature_id=None):
     feature = get_object_or_404(PricingFeature.objects.select_related("entitlement"), pk=feature_id) if feature_id else None
     if request.method == "POST":
@@ -100,7 +100,7 @@ def feature_form(request, feature_id=None):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url=_LOGIN)
+@platform_permission_required
 def assignment_matrix(request):
     """ماتریسِ «قابلیت × پلن»: ستون = نسخه‌ی پیش‌نویسِ هر پلن؛ هر خانه فعال/غیرفعال + سقف، با وضعیتِ دسترسیِ واقعی."""
     plans = list(Plan.objects.order_by("display_order", "code"))
@@ -171,7 +171,7 @@ def assignment_matrix(request):
     })
 
 
-@user_passes_test(_is_platform_staff, login_url=_LOGIN)
+@platform_permission_required
 def plan_migration(request, plan_id):
     """مهاجرتِ صریحِ مشترکان بینِ دو نسخه‌ی یک پلن؛ پیش‌فرضِ محصول grandfathering است (بدونِ مهاجرت)."""
     plan = get_object_or_404(Plan, pk=plan_id)

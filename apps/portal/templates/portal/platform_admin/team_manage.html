@@ -1,0 +1,17 @@
+{% extends "portal/platform_admin/base.html" %}
+{% block title %}اعضای تیم پلتفرم{% endblock %}
+{% block content %}
+<h1>اعضای تیم پلتفرم</h1>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if temporary %}<div class="pa-card"><h2>رمز موقت کاربر</h2><p>این رمز فقط یک بار نمایش داده می‌شود؛ آن را از مسیر امن به کاربر تحویل دهید.</p><code dir="ltr">{{ temporary }}</code></div>{% endif %}
+{% if owner %}<div class="pa-card"><h2>کاربران تیم</h2><table class="pa-table"><thead><tr><th>کاربر</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
+{% for platform_owner in owners %}<tr><td>{{ platform_owner.get_full_name|default:platform_owner.username }} — مالک پلتفرم</td><td>{% if platform_owner.is_active %}فعال{% else %}غیرفعال{% endif %}</td><td>دسترسی کامل (محافظت‌شده)</td></tr>{% endfor %}
+{% for row in rows %}<tr><td>{{ row.user.get_full_name|default:row.user.username }}</td><td>{% if row.enabled and row.user.is_active %}فعال{% else %}غیرفعال{% endif %}</td><td><a href="{% url 'portal_platform_admin:team-edit' row.pk %}">ویرایش دسترسی</a></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if owner and legacy_team %}<div class="pa-card"><h2>مدیران قدیمی پلتفرم</h2><p>برای کنترل این حساب‌ها با سیستم جدید، دسترسی‌های آن‌ها را بازبینی و منتقل کنید.</p><ul>{% for user in legacy_team %}<li>{{ user.get_full_name|default:user.username }} — <a href="{% url 'portal_platform_admin:team-adopt' user.pk %}">تنظیم دسترسی جدید</a></li>{% endfor %}</ul></div>{% endif %}
+<div class="pa-card"><h2>افزودن کاربر</h2><form method="post">{% csrf_token %}
+<label>نام کاربری <input required name="username" maxlength="150" class="pa-input" dir="ltr"></label>
+<label>نام و نام خانوادگی <input name="full_name" maxlength="150" class="pa-input"></label>
+<label>ایمیل (اختیاری) <input type="email" name="email" class="pa-input" dir="ltr"></label>
+{% include "access/permission_picker.html" %}{% if owner %}<label>ذخیره به‌عنوان الگوی دسترسی (اختیاری) <input name="preset_name" maxlength="80" class="pa-input"></label>{% endif %}
+<button class="pa-btn pa-primary">ایجاد کاربر و رمز موقت</button></form></div>
+{% endblock %}

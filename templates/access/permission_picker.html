@@ -1,0 +1,15 @@
+<style>.ap-tools{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.ap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(225px,1fr));gap:12px}.ap-group{border:1px solid #b9c6d1;border-radius:9px;padding:12px;min-width:0}.ap-group label{display:flex;align-items:center;gap:8px;padding:6px 0}.ap-group input{accent-color:#246b60;width:18px;height:18px}.ap-group legend{font-weight:700;padding:0 6px}.ap-group[hidden],.ap-group label[hidden]{display:none}</style>
+<div class="ap-tools">
+  <input type="search" id="ap-search" placeholder="جستجوی دسترسی‌ها" aria-label="جستجوی دسترسی‌ها">
+  <button type="button" id="ap-all">انتخاب همه</button><button type="button" id="ap-none">لغو همه</button>
+  {% if presets %}<label>نقش آماده <select id="ap-preset"><option value="">انتخاب کنید</option>{% for preset in presets %}<option value="{{ forloop.counter0 }}">{{ preset.name }}</option>{% endfor %}</select></label>{% endif %}
+  <output id="ap-count" aria-live="polite"></output>
+</div>
+<div class="ap-grid" id="ap-grid">
+{% for group, items in groups.items %}<fieldset class="ap-group"><legend>{{ group }}</legend>{% for item in items %}<label><input type="checkbox" name="permissions" value="{{ item.key }}" {% if item.checked %}checked{% endif %}><span>{{ item.label }}</span></label>{% endfor %}</fieldset>{% endfor %}
+</div>
+{{ presets|default_if_none:""|json_script:"ap-presets" }}
+<script>
+(()=>{const grid=document.getElementById("ap-grid"), boxes=[...grid.querySelectorAll("input")], count=document.getElementById("ap-count"), refresh=()=>count.textContent=boxes.filter(x=>x.checked).length+" دسترسی فعال";
+const set=fn=>{boxes.forEach(x=>x.checked=fn(x));refresh()};document.getElementById("ap-all").onclick=()=>set(()=>true);document.getElementById("ap-none").onclick=()=>set(()=>false);grid.addEventListener("change",refresh);document.getElementById("ap-search").addEventListener("input",e=>grid.querySelectorAll("fieldset").forEach(g=>g.hidden=!g.textContent.includes(e.target.value.trim())));const p=document.getElementById("ap-preset");if(p)p.onchange=()=>{if(p.value!==""){const selected=new Set(JSON.parse(document.getElementById("ap-presets").textContent)[Number(p.value)].permissions);set(x=>selected.has(x.value))}};refresh()})();
+</script>

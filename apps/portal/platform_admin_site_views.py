@@ -4,7 +4,7 @@ the rest of Platform Admin. Never touches storefront/tenant data."""
 
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth.decorators import user_passes_test
+from .platform_access import platform_permission_required
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -39,7 +39,7 @@ def _short(text, limit=120):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-@user_passes_test(_is_platform_staff, login_url=LOGIN)
+@platform_permission_required
 def public_site_home(request):
     overrides = {row.key: row.value for row in PublicSiteSetting.objects.all()}
     forced = getattr(settings, "PUBLIC_SITE_FORCE_DESIGN", "")
@@ -63,7 +63,7 @@ def public_site_home(request):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url=LOGIN)
+@platform_permission_required
 def public_site_switch(request):
     choice = request.POST.get("design")
     if choice not in (registry.DESIGN_V2, registry.DESIGN_LEGACY):
@@ -114,7 +114,7 @@ def _field_rows(group, overrides, posted=None, errors=None):
     return sections
 
 
-@user_passes_test(_is_platform_staff, login_url=LOGIN)
+@platform_permission_required
 def public_site_edit(request, slug):
     group = _GROUPS.get(slug)
     if group is None:
@@ -176,7 +176,7 @@ def public_site_edit(request, slug):
 
 
 @require_POST
-@user_passes_test(_is_platform_staff, login_url=LOGIN)
+@platform_permission_required
 def public_site_reset(request, slug):
     group = _GROUPS.get(slug)
     if group is None:

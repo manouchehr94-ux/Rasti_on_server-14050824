@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
-from django.contrib.auth.decorators import user_passes_test
+from .platform_access import platform_permission_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
@@ -41,7 +41,7 @@ AUDIT_LABELS = {
 
 
 def _owner(view):
-    return user_passes_test(_is_platform_staff, login_url=LOGIN)(view)
+    return platform_permission_required(view)
 
 
 def _num(raw):

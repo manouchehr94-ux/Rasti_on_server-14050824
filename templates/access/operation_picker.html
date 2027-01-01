@@ -1,0 +1,25 @@
+{% if operation_groups %}
+<input type="hidden" name="operation_mode" value="1">
+<details class="ap-advanced" id="ap-advanced">
+  <summary>تنظیم دقیق عملیات (اختیاری) <output id="ap-operation-count" aria-live="polite"></output></summary>
+  <p>مجوزهای هر بخش را جزئی‌تر تنظیم کنید. انتخاب بخش، عملیات فعلی همان بخش را فعال می‌کند؛ بعد می‌توانید موارد استثنا را بردارید.</p>
+  <div class="ap-tools"><input type="search" id="ap-operation-search" placeholder="جستجوی عملیات" aria-label="جستجوی عملیات"><button type="button" id="ap-operations-all">انتخاب عملیات مجاز</button><button type="button" id="ap-operations-none">لغو عملیات</button></div>
+  {% for group, items in operation_groups.items %}
+  <details class="ap-group ap-op-group"><summary>{{ group }}</summary>
+    {% for item in items %}<label data-name="{{ item.name }}"><input type="checkbox" name="operations" value="{{ item.key }}" data-base="{{ item.base }}" data-initial="{% if item.initial %}1{% else %}0{% endif %}" {% if item.checked %}checked{% endif %}><span>{{ item.label }}</span></label>{% endfor %}
+  </details>
+  {% endfor %}
+</details>
+<script>
+(()=>{const root=document.getElementById('ap-advanced'),base=[...document.querySelectorAll('input[name="permissions"]')],ops=[...root.querySelectorAll('input[name="operations"]')],out=document.getElementById('ap-operation-count');
+const enabled=box=>box.dataset.base.split(' ').some(k=>base.some(b=>b.value===k&&b.checked));
+function sync(activate=false){for(const op of ops){const was=op.disabled;op.disabled=!enabled(op);if(op.disabled)op.checked=false;else if(activate&&was)op.checked=op.dataset.initial==="1"}out.textContent=ops.filter(o=>o.checked&&!o.disabled).length+" فعال";}
+base.forEach(b=>b.addEventListener('change',()=>sync(true)));root.addEventListener('change',()=>sync());
+for(const id of ['ap-all','ap-none'])document.getElementById(id)?.addEventListener('click',()=>{sync();ops.forEach(o=>o.checked=!o.disabled&&id==='ap-all');sync()});
+document.getElementById('ap-operations-all').onclick=()=>{ops.forEach(o=>o.checked=!o.disabled);sync()};
+document.getElementById('ap-operations-none').onclick=()=>{ops.forEach(o=>o.checked=false);sync()};
+document.getElementById('ap-preset')?.addEventListener('change',e=>{if(e.target.value==='')return;sync();const p=JSON.parse(document.getElementById('ap-presets').textContent)[Number(e.target.value)];const selected=new Set(p.operations||[]);ops.forEach(o=>o.checked=!o.disabled&&selected.has(o.value));sync()});
+document.getElementById('ap-operation-search').addEventListener('input',e=>{const q=e.target.value.trim().toLowerCase();for(const g of root.querySelectorAll('.ap-op-group')){let found=false;for(const l of g.querySelectorAll('label')){l.hidden=!(l.textContent+' '+l.dataset.name).toLowerCase().includes(q);found ||= !l.hidden}g.hidden=!found;if(q&&found)g.open=true}});
+sync()})();
+</script>
+{% endif %}

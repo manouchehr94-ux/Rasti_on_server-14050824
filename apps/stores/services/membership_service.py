@@ -290,22 +290,28 @@ def _apply_profile(user, *, full_name: str, email: str) -> None:
         user.save(update_fields=fields)
 
 
-def _get_or_create_user(phone: str):
+def _get_or_create_user(phone: str, *, require_new_identity=False):
     user = User.objects.filter(username=phone).select_for_update().first()
     if user is not None:
+        if require_new_identity:
+            raise MembershipError("این حساب قبلاً ثبت شده است.")
         return user
     try:
         with transaction.atomic():
             user = User.objects.create_user(username=phone, is_staff=True)
             user.set_unusable_password()
             user.save(update_fields=["password"])
+            from apps.stores.models import FirstPasswordChange
+            FirstPasswordChange.objects.create(user=user)
         return user
     except IntegrityError:  # ثبتِ هم‌زمانِ همین شماره (دو کلیک/دو تب): همان حسابِ برنده را بخوان
+        if require_new_identity:
+            raise MembershipError("این حساب قبلاً ثبت شده است.")
         return User.objects.select_for_update().get(username=phone)
 
 
 @transaction.atomic
-def add_staff_member(store, *, phone: str, role: str, invited_by, full_name: str = "", email: str = "") -> StoreMembership:
+def add_staff_member(store, *, phone: str, role: str, invited_by, full_name: str = "", email: str = "", require_new_identity=False) -> StoreMembership:
     """کاربری را (با ساختنِ حسابِ کاربری در صورت نبود) عضوِ فعالِ این فروشگاه می‌کند.
 
     ورود: شمارهٔ موبایل (ارقامِ فارسی و ‎+98‎ هم پذیرفته می‌شود) و نقشِ مجاز؛ نام و ایمیل اختیاری‌اند. اگر پیش‌تر
@@ -330,7 +336,7 @@ def add_staff_member(store, *, phone: str, role: str, invited_by, full_name: str
     if _adds_seat:
         _enforce_seat(store)
 
-    user = _get_or_create_user(phone)
+    user = _get_or_create_user(phone, require_new_identity=require_new_identity)
     if not user.is_staff:
         user.is_staff = True
         user.save(update_fields=["is_staff"])
@@ -342,6 +348,8 @@ def add_staff_member(store, *, phone: str, role: str, invited_by, full_name: str
             raise StaffInputError({"phone": "این کاربر از قبل عضو فعال این فروشگاه است."})
         old_status, old_role = existing.status, existing.role
         existing.role = role
+        existing.permission_snapshot = None
+        existing.operation_snapshot = None
         existing.status = StoreMembership.MembershipStatus.ACTIVE
         existing.invited_by = invited_by
         existing.accepted_at = timezone.now()
@@ -385,11 +393,13 @@ def change_role(membership: StoreMembership, *, new_role: str, actor=None) -> St
     _validate_assignable_role(new_role)
     old_role = membership.role
     membership.role = new_role
+    membership.permission_snapshot = None
+    membership.operation_snapshot = None
     try:
         membership.full_clean()
     except ValidationError as exc:
         raise MembershipError("؛ ".join(sum(exc.message_dict.values(), []))) from exc
-    membership.save(update_fields=["role", "updated_at"])
+    membership.save(update_fields=["role", "permission_snapshot", "operation_snapshot", "updated_at"])
     record_audit_event(
         store=membership.store, actor=actor, action_code="staff.role_changed",
         object_type="StoreMembership", object_id=membership.pk, object_label=membership.user.username,
@@ -469,9 +479,13 @@ def transfer_ownership(store, *, current_owner: StoreMembership, new_owner: Stor
         raise MembershipError("مالک هم‌اکنون همین عضو است.")
 
     current.role = StoreMembership.Role.ADMINISTRATOR
-    current.save(update_fields=["role", "updated_at"])
+    current.permission_snapshot = None
+    current.operation_snapshot = None
+    current.save(update_fields=["role", "permission_snapshot", "operation_snapshot", "updated_at"])
     new.role = StoreMembership.Role.OWNER
-    new.save(update_fields=["role", "updated_at"])
+    new.permission_snapshot = None
+    new.operation_snapshot = None
+    new.save(update_fields=["role", "permission_snapshot", "operation_snapshot", "updated_at"])
     record_audit_event(
         store=store, actor=actor, action_code="staff.ownership_transferred",
         object_type="StoreMembership", object_id=new.pk, object_label=new.user.username,

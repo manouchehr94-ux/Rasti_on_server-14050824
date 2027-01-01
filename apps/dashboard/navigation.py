@@ -436,6 +436,8 @@ SECTIONS: tuple = (
                     SubTab("exports", "خروج اطلاعات", "export-list", perms=("can_view_exports",), matches=(_m(prefix="export-"),),
                            keywords="خروجی اکسل دانلود export"),
                 )),
+            Tab("staff-provision", "ثبت کاربر جدید", "staff-provision", perms=("can_provision_staff",),
+                matches=(_m("staff-provision"),), keywords="ثبت کاربر عضو جدید"),
             Tab("team", "تیم و اعضا", "staff-list", perms=("can_manage_staff",),
                 matches=(_m(prefix="staff-"),), pages=("staff",),
                 keywords="اعضا تیم کارمند دعوت‌نامه نقش دسترسی staff team roles invitations",
@@ -611,7 +613,20 @@ def resolve_child(tab: Tab, url_name: str, get=None) -> Optional[str]:
 
 
 def _tab_visible(tab: Tab, flags: Mapping[str, object]) -> bool:
-    return not tab.perms or any(bool(flags.get(flag)) for flag in tab.perms)
+    if tab.perms and not any(bool(flags.get(flag)) for flag in tab.perms):
+        return False
+    allowed = flags.get("can_operation_routes")
+    if allowed is None or getattr(tab, "children", ()):
+        return True
+    name = tab.url_name
+    if name == "storefront-builder-r4-v4" and not flags.get("can_use_r4_v4_studio") and flags.get("can_use_legacy_vision_studio"):
+        name = "storefront-builder-r4-editor"
+    if name == "settings" and flags.get("can_settings_sections") is not None:
+        from urllib.parse import parse_qs
+        section = parse_qs(tab.query.lstrip("?")).get("section", ["general"])[0]
+        if section not in flags["can_settings_sections"]:
+            return False
+    return name in allowed
 
 
 def _count(value) -> int:
@@ -755,7 +770,7 @@ def build_palette(flags: Mapping[str, object]) -> list:
                 items.append(PaletteItem(child.label, f"{section.label} ← {tab.label} ← {child.label}", tab_href(child, flags),
                                          f"{tab.keywords} {child.keywords}", "◦"))
     for extra in PALETTE_EXTRAS:
-        if extra.perms and not any(bool(flags.get(flag)) for flag in extra.perms):
+        if not _tab_visible(extra, flags):
             continue
         items.append(PaletteItem(
             extra.title, extra.path, tab_href(extra, flags),

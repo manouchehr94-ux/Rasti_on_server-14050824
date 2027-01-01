@@ -1,0 +1,13 @@
+{% extends "dashboard/base_admin.html" %}
+{% block title %}دسترسی‌های کاربر{% endblock %}
+{% block page_title %}دسترسی‌های کاربر{% endblock %}
+{% block content %}
+<div class="card"><div class="card-body">
+<h2>{{ target.user.get_full_name|default:target.user.username }}</h2>
+<p>دسترسی‌های فعال را انتخاب کنید. قابلیت‌های جدید خودکار به این کاربر داده نمی‌شوند.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post">{% csrf_token %}{% include "access/permission_picker.html" %}{% include "access/operation_picker.html" %}
+<label>ذخیره به عنوان نقش آماده (اختیاری) <input type="text" class="form-input" maxlength="80" name="preset_name"></label>
+<div class="btn-row"><button class="btn btn-primary">ذخیره دسترسی‌ها</button><a class="btn btn-secondary" href="{% url 'dashboard:staff-list' %}">بازگشت</a></div>
+</form></div></div>
+{% endblock %}

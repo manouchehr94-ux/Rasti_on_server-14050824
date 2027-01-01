@@ -174,6 +174,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.stores.access_sessions.AccessSessionMiddleware",
+    "apps.stores.password_setup.FirstPasswordMiddleware",
+    "apps.portal.platform_access.ManagedTeamBoundaryMiddleware",
+    "apps.dashboard.decorators.MerchantRouteBoundaryMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     # Admin V2 Deep Workspace: explicit authenticated dashboard embeds

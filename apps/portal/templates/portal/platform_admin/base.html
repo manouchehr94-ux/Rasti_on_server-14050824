@@ -28,17 +28,18 @@
     <header class="pa-topbar">
       <div class="pa-start">
         <button class="pa-btn pa-icon pa-menu-btn" type="button" data-pa-nav-open aria-controls="pa-sidebar" aria-expanded="false" aria-label="باز کردنِ منو">{% premium_icon "menu" namespace="platform-admin" css_class="pa-i" %}</button>
-        <form class="pa-search" method="get" action="{% url 'portal_platform_admin:stores' %}" role="search">
+        {% pa_can "stores" as can_search_stores %}{% if can_search_stores %}<form class="pa-search" method="get" action="{% url 'portal_platform_admin:stores' %}" role="search">
           <label class="pa-sr" for="pa-global-search">جستجو در فروشگاه‌ها</label>
           <input class="pa-input" id="pa-global-search" type="search" name="q" placeholder="جستجو در فروشگاه‌ها…" value="{{ request.GET.q|default:'' }}">
-        </form>
+        </form>{% endif %}
       </div>
       <div class="pa-end">
         {% include "notifications/partials/bell.html" %}
         <div class="pa-user">
           <span class="pa-avatar" aria-hidden="true">{{ request.user.get_username|first|upper }}</span>
-          <div><b class="pa-ltr">{{ request.user.get_full_name|default:request.user.get_username }}</b><span class="pa-help">مدیر پلتفرم</span></div>
+          <div><b class="pa-ltr">{{ request.user.get_full_name|default:request.user.get_username }}</b><span class="pa-help">{% if request.user.is_superuser %}مالک پلتفرم{% else %}مدیر پلتفرم{% endif %}</span></div>
         </div>
+        <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:account-security' %}">امنیت حساب</a>
         <form method="post" action="{% url 'portal_platform_admin:logout' %}" data-no-loading>{% csrf_token %}<button type="submit" class="pa-btn pa-ghost" aria-label="خروج">{% premium_icon "logout" namespace="platform-admin" css_class="pa-i" %}<span class="pa-logout-text">خروج</span></button></form>
       </div>
     </header>

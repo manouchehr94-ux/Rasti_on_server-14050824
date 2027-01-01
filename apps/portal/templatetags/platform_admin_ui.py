@@ -11,11 +11,19 @@ register = template.Library()
 def pa_sidebar(context):
     request = context.get("request")
     match = getattr(request, "resolver_match", None)
-    return {"nav": build_nav(match.url_name if match else ""), "request": request}
+    return {"nav": build_nav(match.url_name if match else "", getattr(request, "user", None)), "request": request}
 
 
 @register.simple_tag(takes_context=True)
 def pa_breadcrumb(context):
     request = context.get("request")
     match = getattr(request, "resolver_match", None)
-    return build_nav(match.url_name if match else "")["breadcrumb"]
+    return build_nav(match.url_name if match else "", getattr(request, "user", None))["breadcrumb"]
+
+
+@register.simple_tag(takes_context=True)
+def pa_can(context, route, method="GET"):
+    from apps.portal.platform_access import allowed, has_managed_profile
+    user = context["request"].user
+    # Specialized legacy teams retain their existing capability-specific UI.
+    return allowed(user, route, method) if has_managed_profile(user) else True

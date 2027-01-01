@@ -676,6 +676,9 @@ def product_bulk_action(request):
     action = request.POST.get("bulk_action", "")
     product_ids = _selected_product_ids(request)
 
+    from .operation_registry import semantic_allowed
+    if action in BULK_STATUS_ACTIONS and not semantic_allowed(request.store_membership, "field.product.publish"):
+        return render(request, "dashboard/403.html", status=403)
     required_permission = PRODUCT_DELETE if action == "delete" else PRODUCT_EDIT
     if not membership_has_permission(request.store_membership, required_permission):
         return render(request, "dashboard/403.html", status=403)
@@ -1095,6 +1098,9 @@ def product_form(request, pk=None):
     product = get_object_or_404(Product, pk=pk, store=store) if pk else None
     is_new = product is None
     finalizing_draft = product is not None and product.is_draft_placeholder
+    required = PRODUCT_CREATE if is_new or finalizing_draft else PRODUCT_EDIT
+    if not membership_has_permission(request.store_membership, required):
+        return render(request, "dashboard/403.html", status=403)
     category_groups = Category.objects.filter(store=store, parent__isnull=True).order_by("order", "name")
 
     old_category_id = product.category_id if product else None
@@ -1102,9 +1108,27 @@ def product_form(request, pk=None):
     if request.method == "POST":
         form = ProductForm(request.POST, instance=product, store=store)
         if form.is_valid():
+            from .operation_registry import semantic_allowed
+            fields = {
+                "field.product.price": {"price", "discount_percent", "price_mode_override",
+                    "discount_starts_at", "discount_ends_at", "tax_class"},
+                "field.product.stock": {"stock"},
+                "field.product.publish": {"status", "visibility", "publish_at"},
+            }
             requested_type = form.cleaned_data.get("product_type") or None
             try:
                 with transaction.atomic():
+                    if product is not None:
+                        product = Product.objects.select_for_update().get(pk=product.pk, store=store)
+                    existing = product or Product(store=store)
+                    submitted = dict(form.cleaned_data)
+                    submitted["visibility"] = submitted.get("visibility") or Product.Visibility.PUBLIC
+                    submitted["price_mode_override"] = submitted.get("price_mode_override") or ""
+                    for key, controlled in fields.items():
+                        if not semantic_allowed(request.store_membership, key) and any(
+                            submitted.get(field) != getattr(existing, field) for field in controlled
+                        ):
+                            return render(request, "dashboard/403.html", status=403)
                     product = _save_product(form, product, store=store)
                     if requested_type and requested_type != product.product_type:
                         set_product_type(product, requested_type)
@@ -1297,6 +1321,9 @@ def product_attribute_fields(request, pk=None):
     """بارگذاری/تازه‌سازی فیلدهای پویای ویژگی — هنگام تغییر دسته‌بندی در فرم کالا (بدون ارسال کل فرم)."""
     store = _resolve_dashboard_store(request)
     product = get_object_or_404(Product, pk=pk, store=store) if pk else None
+    required = PRODUCT_CREATE if product is None or product.is_draft_placeholder else PRODUCT_EDIT
+    if not membership_has_permission(request.store_membership, required):
+        return render(request, "dashboard/403.html", status=403)
     category_id = request.GET.get("category", "").strip()
     category = Category.objects.filter(pk=category_id, store=store).first() if category_id else None
     attribute_fields = _product_attribute_field_context(category, product)
@@ -1322,6 +1349,8 @@ def product_sku_generate(request):
 def product_quick_add_brand(request):
     """«+ افزودن برند» داخل فرمِ کالا — بدون ترکِ فرم و بدون از دست رفتنِ
     داده‌های واردشده؛ فقط ‌select برند دوباره رندر و مقدارِ تازه انتخاب می‌شود."""
+    if request.store_membership.permission_snapshot is not None and not membership_has_permission(request.store_membership, BRAND_MANAGE):
+        return render(request, "dashboard/403.html", status=403)
     store = _resolve_dashboard_store(request)
     # ورودیِ نامِ برند در این پنلِ کوچک عمداً ``quick_brand_name`` است، نه
     # ``name`` — چون این پنل داخلِ همان فرمِ کالا رندر می‌شود و htmx مقادیرِ
@@ -1350,6 +1379,8 @@ def product_quick_add_collection(request):
     """«+ افزودن گروه دوم» داخل فرمِ کالا — همان الگویِ «+ افزودن برند»، فقط
     یک ProductTagِ جدید با purpose=COLLECTION می‌سازد (یا اگر از قبل با همان
     نام موجود بود، آن را با purpose=COLLECTION فعال می‌کند)."""
+    if request.store_membership.permission_snapshot is not None and not membership_has_permission(request.store_membership, COLLECTION_MANAGE):
+        return render(request, "dashboard/403.html", status=403)
     store = _resolve_dashboard_store(request)
     name = (request.POST.get("quick_collection_name") or "").strip()
     selected_id = None
@@ -1374,8 +1405,13 @@ def product_quick_add_category(request, pk=None):
     دسته ← زیرگروه نهایی)؛ هر سطح یا گره‌ی موجود را استفاده می‌کند یا
     تازه می‌سازد. کالا فقط به زیرگروهِ نهایی (برگ) وصل می‌شود (نگاه کنید
     به ``leaf_categories``)."""
+    if request.store_membership.permission_snapshot is not None and not membership_has_permission(request.store_membership, CATEGORY_MANAGE):
+        return render(request, "dashboard/403.html", status=403)
     store = _resolve_dashboard_store(request)
     product = get_object_or_404(Product, pk=pk, store=store) if pk else None
+    required = PRODUCT_CREATE if product is None or product.is_draft_placeholder else PRODUCT_EDIT
+    if not membership_has_permission(request.store_membership, required):
+        return render(request, "dashboard/403.html", status=403)
     form = ProductQuickCategoryForm(request.POST, store=store)
     selected_id = None
     selected_category = None
@@ -1427,8 +1463,13 @@ def product_quick_add_attribute(request, pk=None):
     """«+ ساختِ ویژگی جدید» داخل فرمِ کالا — ویژگیِ متنیِ تازه بلافاصله به
     طرحِ ویژگیِ دسته‌بندیِ انتخاب‌شده اضافه و در همین فرم قابل‌پرکردن می‌شود.
     تنظیماتِ پیشرفته‌تر (نوعِ داده و...) همچنان فقط در صفحه‌ی ویژگی‌ها است."""
+    if request.store_membership.permission_snapshot is not None and not membership_has_permission(request.store_membership, ATTRIBUTE_MANAGE):
+        return render(request, "dashboard/403.html", status=403)
     store = _resolve_dashboard_store(request)
     product = get_object_or_404(Product, pk=pk, store=store) if pk else None
+    required = PRODUCT_CREATE if product is None or product.is_draft_placeholder else PRODUCT_EDIT
+    if not membership_has_permission(request.store_membership, required):
+        return render(request, "dashboard/403.html", status=403)
     category_id = request.POST.get("category", "").strip()
     category = Category.objects.filter(pk=category_id, store=store).first() if category_id else None
     form = ProductQuickAttributeForm(request.POST)
@@ -2617,6 +2658,10 @@ def collection_campaign(request, pk):
     end_plan = None
     end_mode = "end"
     action = request.POST.get("action", "preview") if request.method == "POST" else ""
+    if action in {"confirm", "end_confirm"} and request.store_membership.permission_snapshot is not None:
+        from .operation_registry import semantic_allowed
+        if not membership_has_permission(request.store_membership, PRODUCT_EDIT) or not semantic_allowed(request.store_membership, "field.product.price"):
+            return render(request, "dashboard/403.html", status=403)
 
     if request.method == "POST" and action in ("end_preview", "end_confirm"):
         end_mode = "restore" if request.POST.get("mode") == "restore" else "end"
@@ -2856,6 +2901,7 @@ def attribute_value_delete(request, pk, value_id):
 
 
 def _product_options_context(request, product):
+    from .operation_registry import semantic_allowed
     axes = list(
         product.options.all().order_by("position").prefetch_related("values")
     )
@@ -2903,6 +2949,7 @@ def _product_options_context(request, product):
         "option_form": ProductOptionForm(),
         "option_value_form": ProductOptionValueAddForm(),
         "tax_class_options": TaxClass.objects.filter(store=product.store, is_active=True).order_by("name"),
+        "can_view_variant_cost": semantic_allowed(request.store_membership, "field.product.cost"),
         "active_page": "products",
     }
 
@@ -2931,6 +2978,9 @@ def product_set_type(request, pk):
     ریشه‌ای). قواعدِ ایمنِ ``set_product_type`` (بلوکه‌کردنِ دارای‌تنوع→ساده
     وقتی تنوعی وجود دارد) بدونِ تغییر اعمال می‌شوند."""
     product = _get_scoped_product(request, pk)
+    required = PRODUCT_CREATE if product is None or product.is_draft_placeholder else PRODUCT_EDIT
+    if not membership_has_permission(request.store_membership, required):
+        return render(request, "dashboard/403.html", status=403)
     requested_type = request.POST.get("product_type", "")
     try:
         set_product_type(product, requested_type)
@@ -4604,8 +4654,11 @@ def settings_home(request):
         return redirect(f"{reverse(target_name)}?panel=appearance")
     if section not in VALID_SECTION_KEYS:
         section = "general"
+    from .operation_registry import semantic_allowed
+    if not semantic_allowed(request.store_membership, f"section.settings.{section}"):
+        return render(request, "dashboard/403.html", status=403)
     context = _settings_context(request)
-    context["sections"] = SETTINGS_SECTIONS
+    context["sections"] = [item for item in SETTINGS_SECTIONS if semantic_allowed(request.store_membership, f"section.settings.{item[0]}")]
     context["active_section"] = section
     return render(request, "dashboard/settings.html", context)
 
@@ -5308,6 +5361,9 @@ def page_form(request, pk=None):
     page = get_object_or_404(ContentPage, pk=pk, store=store) if pk else None
 
     if request.method == "POST":
+        from .operation_registry import semantic_allowed
+        if page is not None and page.status == ContentPage.Status.PUBLISHED and not semantic_allowed(request.store_membership, "field.storefront.publish"):
+            return render(request, "dashboard/403.html", status=403)
         title = request.POST.get("title", "").strip()
         slug = request.POST.get("slug", "").strip()
         body = request.POST.get("body", "")
@@ -5389,6 +5445,9 @@ def page_contact_message_delete(request, pk, message_id):
 def page_delete(request, pk):
     store = _resolve_dashboard_store(request)
     page = get_object_or_404(ContentPage, pk=pk, store=store)
+    from .operation_registry import semantic_allowed
+    if page.status == ContentPage.Status.PUBLISHED and not semantic_allowed(request.store_membership, "field.storefront.publish"):
+        return render(request, "dashboard/403.html", status=403)
     title = page.title
     page.delete()
     messages.success(request, f"صفحه‌ی «{title}» حذف شد")
@@ -7056,6 +7115,9 @@ def export_create(request):
     if not membership_has_permission(request.store_membership, required_permission):
         return render(request, "dashboard/403.html", status=403)
 
+    from .operation_registry import semantic_allowed
+    if export_type in {ExportJob.ExportType.PRODUCTS, ExportJob.ExportType.VARIANTS} and not semantic_allowed(request.store_membership, "field.product.cost"):
+        return render(request, "dashboard/403.html", status=403)
     try:
         result = generate_export(store, export_type, requested_by=request.user)
     except (ExportError, EntitlementError) as exc:
@@ -7074,6 +7136,9 @@ def export_download(request, pk):
     job = get_object_or_404(ExportJob, pk=pk, store=store)
     required_permission = EXPORT_PERMISSION_BY_TYPE.get(job.export_type, IMPORT_EXPORT_VIEW)
     if not membership_has_permission(request.store_membership, required_permission):
+        return render(request, "dashboard/403.html", status=403)
+    from .operation_registry import semantic_allowed
+    if job.export_type in {ExportJob.ExportType.PRODUCTS, ExportJob.ExportType.VARIANTS} and not semantic_allowed(request.store_membership, "field.product.cost"):
         return render(request, "dashboard/403.html", status=403)
     if job.status != ExportJob.Status.COMPLETED or not job.file:
         raise Http404
@@ -7136,6 +7201,26 @@ def import_list(request):
     })
 
 
+def _can_import_intent(membership, import_type, mode):
+    from .operation_registry import semantic_allowed
+    if membership.permission_snapshot is None and membership.operation_snapshot is None:
+        return True  # unchanged historical role contract
+    if import_type == ImportJob.ImportType.INVENTORY:
+        return membership_has_permission(membership, INVENTORY_MANAGE) and semantic_allowed(membership, "field.product.stock")
+    if import_type not in {ImportJob.ImportType.PRODUCTS, ImportJob.ImportType.VARIANTS} or mode not in ImportJob.Mode.values:
+        return False
+    if import_type == ImportJob.ImportType.VARIANTS and not all(
+        membership_has_permission(membership, p) for p in (PRODUCT_EDIT, VARIANT_MANAGE)):
+        return False
+    if import_type == ImportJob.ImportType.PRODUCTS:
+        if mode != ImportJob.Mode.UPDATE_ONLY and not membership_has_permission(membership, PRODUCT_CREATE):
+            return False
+        if mode != ImportJob.Mode.CREATE_ONLY and not membership_has_permission(membership, PRODUCT_EDIT):
+            return False
+    return all(semantic_allowed(membership, key) for key in (
+        "field.product.price", "field.product.stock", "field.product.publish", "field.product.cost"))
+
+
 @staff_required
 @permission_required(IMPORT_EXPORT_MANAGE)
 def import_upload(request):
@@ -7143,6 +7228,8 @@ def import_upload(request):
     if request.method == "POST":
         import_type = request.POST.get("import_type", "")
         mode = request.POST.get("mode", ImportJob.Mode.UPSERT)
+        if not _can_import_intent(request.store_membership, import_type, mode):
+            return render(request, "dashboard/403.html", status=403)
         uploaded = request.FILES.get("file")
         if uploaded is None:
             messages.error(request, "فایلی انتخاب نشده است.")
@@ -7240,6 +7327,9 @@ def _import_detail_context(request, job):
 def import_detail(request, pk):
     store = _resolve_dashboard_store(request)
     job = get_object_or_404(ImportJob, pk=pk, store=store)
+    from .operation_registry import semantic_allowed
+    if job.import_type in {ImportJob.ImportType.PRODUCTS, ImportJob.ImportType.VARIANTS} and not semantic_allowed(request.store_membership, "field.product.cost"):
+        return render(request, "dashboard/403.html", status=403)
     return render(request, "dashboard/import_detail.html", _import_detail_context(request, job))
 
 
@@ -7251,6 +7341,16 @@ def import_execute(request, pk):
     می‌شود؛ هیچ مسیرِ POSTِ مستقیمی نمی‌تواند فایلِ دارایِ خطا را اجرا کند."""
     store = _resolve_dashboard_store(request)
     job = get_object_or_404(ImportJob, pk=pk, store=store)
+    if not _can_import_intent(request.store_membership, job.import_type, job.mode):
+        return render(request, "dashboard/403.html", status=403)
+    if job.import_type in (ImportJob.ImportType.PRODUCTS, ImportJob.ImportType.VARIANTS):
+        required = []
+        if job.mode != ImportJob.Mode.UPDATE_ONLY:
+            required.append(PRODUCT_CREATE)
+        if job.mode != ImportJob.Mode.CREATE_ONLY or job.import_type == ImportJob.ImportType.VARIANTS:
+            required.append(PRODUCT_EDIT)
+        if not all(membership_has_permission(request.store_membership, key) for key in required):
+            return render(request, "dashboard/403.html", status=403)
     try:
         import_service.run_execution(job, actor=request.user)
     except ImportServiceError as exc:
@@ -7287,6 +7387,8 @@ def import_proposal_decide(request, pk, proposal_pk, action):
     """تأیید/ردِ یک موردِ مرجعِ پیشنهادی (برند/دسته/ویژگی). مجوزِ لازم همان مجوزِ ساختنِ آن موجودیت است؛ همه چیز Store-scoped."""
     store = _resolve_dashboard_store(request)
     job = get_object_or_404(ImportJob, pk=pk, store=store)
+    if not _can_import_intent(request.store_membership, job.import_type, job.mode):
+        return render(request, "dashboard/403.html", status=403)
     proposal = get_object_or_404(ImportProposal, pk=proposal_pk, job=job, store=store)
     if action not in ("approve", "reject"):
         raise Http404
@@ -7314,6 +7416,8 @@ def import_proposals_approve_all(request, pk):
     """همه‌یِ پیشنهادهایِ در انتظارِ این فایل را که کاربر مجوزِ تأییدشان را دارد تأیید می‌کند (هر مورد یک تراکنشِ جدا)."""
     store = _resolve_dashboard_store(request)
     job = get_object_or_404(ImportJob, pk=pk, store=store)
+    if not _can_import_intent(request.store_membership, job.import_type, job.mode):
+        return render(request, "dashboard/403.html", status=403)
     # دسته‌یِ اصلی پیش از زیردسته (ترتیبِ الفبایِ مقدارِ kind: attribute, attribute_value, brand, category, subcategory)
     pending = sorted(
         job.proposals.filter(status=ImportProposal.Status.PENDING),
@@ -7359,6 +7463,9 @@ def import_cancel(request, pk):
 def import_download_source(request, pk):
     store = _resolve_dashboard_store(request)
     job = get_object_or_404(ImportJob, pk=pk, store=store)
+    from .operation_registry import semantic_allowed
+    if job.import_type in {ImportJob.ImportType.PRODUCTS, ImportJob.ImportType.VARIANTS} and not semantic_allowed(request.store_membership, "field.product.cost"):
+        return render(request, "dashboard/403.html", status=403)
     if not job.source_file:
         raise Http404
     record_audit_event(
@@ -7381,6 +7488,9 @@ def import_download_source(request, pk):
 def import_download_errors(request, pk):
     store = _resolve_dashboard_store(request)
     job = get_object_or_404(ImportJob, pk=pk, store=store)
+    from .operation_registry import semantic_allowed
+    if job.import_type in {ImportJob.ImportType.PRODUCTS, ImportJob.ImportType.VARIANTS} and not semantic_allowed(request.store_membership, "field.product.cost"):
+        return render(request, "dashboard/403.html", status=403)
     if not job.error_report_file:
         raise Http404
     record_audit_event(

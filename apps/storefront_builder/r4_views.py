@@ -1310,6 +1310,9 @@ def storefront_r4_mutation(request):
     if not isinstance(mutation_type, str) or not mutation_type:
         return JsonResponse({"ok": False, "code": "invalid_mutation_type"}, status=400)
 
+    from apps.dashboard.action_registry import mutation_allowed
+    if not mutation_allowed(request.store_membership, mutation):
+        return JsonResponse({"ok": False, "code": "permission_denied"}, status=403)
     result_metadata = {}
 
     try:
@@ -2130,6 +2133,9 @@ def storefront_r4_history_command(request):
     if command not in ("undo", "redo"):
         return JsonResponse({"ok": False, "code": "invalid_command"}, status=400)
 
+    from apps.dashboard.action_registry import action_allowed
+    if not action_allowed(request.store_membership, "storefront-builder-r4-history", command):
+        return JsonResponse({"ok": False, "code": "permission_denied"}, status=403)
     draft_id = payload.get("draft_id")
     if draft_id is not None and (not _is_strict_int(draft_id) or draft_id < 1):
         return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)

@@ -1,0 +1,11 @@
+{% extends "portal/platform_admin/base.html" %}
+{% block title %}انتقال مدیر قدیمی{% endblock %}
+{% block content %}
+<h1>تنظیم دسترسی {{ target.get_full_name|default:target.username }}</h1>
+<p>دسترسی‌های انتخاب‌شده جایگزین دسترسی‌های مدیریتی قبلی می‌شوند. رمز فعلی حفظ می‌شود، اما کاربر باید دوباره وارد شود.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post" class="pa-card">{% csrf_token %}{% include "access/permission_picker.html" %}
+<label><input type="checkbox" name="confirm" value="yes" required> دسترسی‌های این حساب را بازبینی و تأیید کردم.</label>
+<button class="pa-btn pa-primary" type="submit">انتقال به سیستم جدید</button> <a href="{% url 'portal_platform_admin:team-manage' %}">انصراف</a>
+</form>
+{% endblock %}

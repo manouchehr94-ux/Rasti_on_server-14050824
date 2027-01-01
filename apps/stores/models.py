@@ -650,6 +650,9 @@ class StoreMembership(StoresTimestampedModel):
         related_name="store_memberships",
     )
     role = models.CharField("نقش", max_length=20, choices=Role.choices)
+    # Null preserves existing role behavior; a list is an explicit permission snapshot.
+    permission_snapshot = models.JSONField(null=True, blank=True, default=None)
+    operation_snapshot = models.JSONField(null=True, blank=True, default=None)
     status = models.CharField(
         "وضعیت عضویت",
         max_length=10,
@@ -1283,3 +1286,30 @@ class DomainOwnershipEvent(RetainedHistory):
             raise ValidationError("Ownership events are append-only.")
         kwargs["force_insert"] = True
         super().save(*args, **kwargs)
+
+
+class FirstPasswordChange(models.Model):
+    """Only newly provisioned staff identities must choose their own password."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    required_at = models.DateTimeField(auto_now_add=True)
+
+
+class StoreAccessPreset(models.Model):
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="access_presets")
+    name = models.CharField(max_length=80)
+    permissions = models.JSONField(default=list)
+    operations = models.JSONField(null=True, blank=True, default=None)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["store", "name"], name="uniq_store_access_preset")]
+
+
+class ManagedAccessSession(models.Model):
+    """Tracked administrative session; no raw session credential is persisted."""
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="managed_access_sessions")
+    digest = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)

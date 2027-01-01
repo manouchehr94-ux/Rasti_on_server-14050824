@@ -42,6 +42,8 @@ NAV = (
     NavGroup("customers", "فروشگاه‌ها و کاربران", "store", (
         NavItem("فروشگاه‌ها", "stores", "store", also=("store-detail",)),
         NavItem("کاربران", "users", "users", also=("user-detail",)),
+        NavItem("ثبت کاربر تیم", "team-provision", "users"),
+        NavItem("اعضای تیم پلتفرم", "team-manage", "users", also=("team-edit",)),
         NavItem("دامنه‌ها", "domains", "globe"),
         NavItem("مرکز دامنه", "domain-center", "globe", also=("domain-center-detail",)),
         NavItem("صنف‌ها و قالب‌ها", "industries", "layers", also=("industry-detail", "industry-new", "industry-new-version", "industry-review-suggestion")),
@@ -114,12 +116,17 @@ def _reverse(url_name):
         return None
 
 
-def build_nav(current_url_name):
+def build_nav(current_url_name, user=None):
     """ساختارِ آماده‌یِ رندر: گروه‌ها با آیتم‌هایِ دارایِ URL، وضعیتِ فعال و گسترده. آیتمِ بدونِ URL (optional) حذف می‌شود."""
     groups, active_item, active_group = [], None, None
+    from .platform_access import team_access, grants_allow
+    access = team_access(user) if user is not None else None
     for group in NAV:
         items = []
         for item in group.items:
+            if access is not None:
+                if not grants_allow(access.permissions, item.url_name, "GET"):
+                    continue
             url = _reverse(item.url_name)
             if url is None:
                 if item.optional:
