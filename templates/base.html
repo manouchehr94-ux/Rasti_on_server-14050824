@@ -1,4 +1,4 @@
-{% load premium_icons %}
+{% load premium_icons storefront_popup storefront_builder_extras %}
 {% load static persian %}<!DOCTYPE html>
 <html lang="fa" dir="rtl"
       {% if SHOP_OCCASION_THEME and SHOP_OCCASION_THEME != 'none' %}data-occasion-theme="{{ SHOP_OCCASION_THEME }}" data-occasion-tone="{{ SHOP_OCCASION_TONE }}" data-occasion-intensity="{{ SHOP_OCCASION_INTENSITY }}" data-occasion-motif="{{ SHOP_OCCASION_MOTIF }}"{% endif %}
@@ -129,5 +129,11 @@ document.body.addEventListener('htmx:configRequest', (event) => {
 
 {% block storefront_overlays %}{% endblock %}
 {% block extra_js %}{% endblock %}
+{% active_storefront_popup as popup_campaign %}
+{% if popup_campaign %}
+<link rel="stylesheet" href="{% static_v 'css/storefront_popup.css' %}">
+{% include "content/storefront_popup.html" with popup=popup_campaign %}
+<script src="{% static_v 'js/storefront_popup.js' %}" defer></script>
+{% endif %}
 </body>
 </html>

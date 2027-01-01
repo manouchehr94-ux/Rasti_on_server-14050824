@@ -13,6 +13,7 @@
 <div class="form-card form-card--wide">
   <form method="post">
     {% csrf_token %}
+    {% if not fs.pk %}<p class="field-help">تنظیمات اولیه فوتر آماده است. با ذخیره، برای همین فروشگاه ثبت می‌شود.</p>{% endif %}
 
     {% if error_messages %}
     <div class="validation-summary">

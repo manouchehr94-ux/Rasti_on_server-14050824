@@ -303,6 +303,43 @@ class DashboardFooterCRUDTests(TestCase):
         self.assertEqual(fs.phone, "021-12345")
         self.assertEqual(fs.address, "Tehran")
 
+    @override_settings(ALLOWED_HOSTS=["footer-qa.rastisi.localhost", "testserver"])
+    def test_missing_settings_get_is_read_only_and_first_valid_save_is_idempotent(self):
+        # Exercise the actual tenant host, not the single-store compatibility
+        # fallback (which intentionally refuses multi-store installations).
+        self.store.admin_subdomain = "footer-qa"
+        self.store.save(update_fields=["admin_subdomain"])
+        self.client.defaults["HTTP_HOST"] = "footer-qa.rastisi.localhost"
+        FooterSettings.objects.filter(store=self.store).delete()
+        other = Store.objects.create(name="Other", slug="footer-other", status=Store.Status.SUSPENDED)
+        other_footer = FooterSettings.provision_for(other)
+        other_footer.description = "Do not change"
+        other_footer.save()
+
+        url = reverse("dashboard:footer-settings")
+        for _ in range(2):
+            resp = self.client.get(url)
+            self.assertContains(resp, "تنظیمات اولیه فوتر آماده است")
+            self.assertTrue(resp.context["fs"].is_enabled)
+            self.assertFalse(FooterSettings.objects.filter(store=self.store).exists())
+
+        invalid = self.client.post(url, {"phone": "<bad>"})
+        self.assertEqual(invalid.status_code, 200)
+        self.assertTrue(invalid.context["field_errors"]["phone"])
+        self.assertFalse(FooterSettings.objects.filter(store=self.store).exists())
+
+        for label in ("First save", "Second save"):
+            resp = self.client.post(url, {"is_enabled": "on", "description": label, "phone": "021-12345"})
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(FooterSettings.objects.filter(store=self.store).count(), 1)
+            saved = FooterSettings.load(store=self.store)
+            self.assertEqual(saved.description, label)
+            self.assertEqual(saved.phone, "021-12345")
+
+        other_footer.refresh_from_db()
+        self.assertEqual(other_footer.description, "Do not change")
+        self.assertContains(self.client.get(url), "Second save")
+
     def test_badge_create(self):
         url = reverse("dashboard:footer-trust-badge-add")
         resp = self.client.post(url, {

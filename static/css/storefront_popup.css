@@ -1,0 +1,23 @@
+.rs-popup:not(.rs-popup-preview) { position:fixed; inset:0; margin:auto; }
+.rs-popup { box-sizing:border-box; direction:rtl; width:min(92vw,480px); max-width:calc(100vw - 24px); max-height:calc(100dvh - 32px); padding:0; border:0; border-radius:18px; color:var(--popup-fg,var(--brand-text,#171717)); background:var(--popup-bg,var(--brand-surface,#fff)); font-family:inherit; font-size:16px; overflow:auto; box-shadow:0 12px 64px #0005; }
+.rs-popup::backdrop { background:#151521a1; }
+.rs-popup[data-size="small"] { width:min(92vw,340px); }
+.rs-popup[data-size="large"] { width:min(92vw,640px); }
+.rs-popup[data-radius="none"] { border-radius:0; }
+.rs-popup[data-radius="large"] { border-radius:32px; }
+.rs-popup[data-font="small"] { font-size:14px; }
+.rs-popup[data-font="large"] { font-size:20px; }
+.rs-popup-close { position:sticky; top:8px; z-index:1; display:block; margin:8px auto 0 8px; border:1px solid #ccc; color:#171717; background:#fff; border-radius:50%; width:40px; height:40px; font-size:24px; cursor:pointer; }
+.rs-popup-image { display:block; width:100%; max-height:45dvh; object-fit:contain; height:auto; padding:0 14px; box-sizing:border-box; }
+.rs-popup-copy { display:grid; gap:12px; text-align:center; padding:16px 24px 24px; overflow-wrap:anywhere; }
+.rs-popup-copy h2 { font-size:1.35em; margin:0; color:inherit; }
+.rs-popup-body { white-space:pre-wrap; margin:0; color:inherit; font-size:1em; }
+.rs-popup-coupon { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:8px; padding:12px; border:1px dashed currentColor; border-radius:10px; }
+.rs-popup-coupon button,.rs-popup-cta { border:0; padding:10px 16px; border-radius:10px; background:var(--brand-primary,#155e63); color:var(--brand-primary-fg,#fff); cursor:pointer; text-decoration:none; font:inherit; }
+.rs-popup-sr { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
+.rs-popup-preview { display:block; position:relative; margin:0 auto; max-width:100%; box-shadow:0 0 0 1px #9995; }
+.rs-popup-preview .rs-popup-close { position:relative; }
+.rs-popup-preview [hidden] { display:none !important; }
+
+.rs-popup [hidden] { display:none !important; }
+.rs-popup:focus-visible, .rs-popup button:focus-visible, .rs-popup a:focus-visible { outline:3px solid currentColor; outline-offset:2px; }

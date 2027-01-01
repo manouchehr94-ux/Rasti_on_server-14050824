@@ -7,7 +7,7 @@ from apps.storefront_builder import vision_views as storefront_builder_vision_vi
 from apps.storefront_builder import views as storefront_builder_views
 
 from apps.notifications.inbox_views import VIEWS_DASH, url_patterns as _inbox_patterns
-from . import card_transfer_views, cod_views, platform_checkout_views, engagement_views, journal_views, notification_admin_views, payment_reconciliation_views, views, views_domain
+from . import popup_views, card_transfer_views, cod_views, platform_checkout_views, engagement_views, journal_views, notification_admin_views, payment_reconciliation_views, views, views_domain
 
 
 class _NonHeroMediaKindConverter:
@@ -478,6 +478,11 @@ urlpatterns = [
     path("homepage/hero/<int:pk>/edit/", views.hero_form, name="hero-edit"),
     path("homepage/hero/<int:pk>/delete/", views.hero_delete, name="hero-delete"),
     path("homepage/hero/<int:pk>/toggle/", views.hero_toggle, name="hero-toggle"),
+    path("popups/", popup_views.popup_list, name="popup-list"),
+    path("popups/add/", popup_views.popup_form, name="popup-add"),
+    path("popups/<int:pk>/edit/", popup_views.popup_form, name="popup-edit"),
+    path("popups/<int:pk>/toggle/", popup_views.popup_toggle, name="popup-toggle"),
+    path("popups/<int:pk>/delete/", popup_views.popup_delete, name="popup-delete"),
     path("homepage/banners/", views.banner_list, name="banner-list"),
     path("homepage/banners/add/", views.banner_form, name="banner-add"),
     path("homepage/banners/<int:pk>/edit/", views.banner_form, name="banner-edit"),

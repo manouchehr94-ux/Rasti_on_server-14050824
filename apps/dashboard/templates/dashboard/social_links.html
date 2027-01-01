@@ -1,53 +1,77 @@
 {% extends "dashboard/base_admin.html" %}
-{% load premium_icons %}
 
 {% block title %}شبکه‌های اجتماعی | پنل مدیریت{% endblock %}
 {% block page_title %}شبکه‌های اجتماعی{% endblock %}
 {% block page_sub %}مدیریت لینک‌های شبکه‌های اجتماعی فروشگاه{% endblock %}
+{% block extra_css %}
+<style>
+.social-setup .social-row{display:grid;grid-template-columns:minmax(140px,1fr) minmax(0,3fr) minmax(140px,1.3fr);gap:16px;align-items:start;padding:14px 0;border-bottom:1px solid var(--border,#e5e7eb)}
+.social-setup .social-name{display:flex;align-items:center;gap:12px;min-height:44px;padding-top:20px;font-weight:600}
+.social-setup .social-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 42px;height:42px;border-radius:12px;background:var(--bg-subtle,#f3f5f6)}
+.social-setup .social-icon svg{width:24px;height:24px}
+.social-setup .social-ig{color:#d62976}.social-setup .social-tg{color:#229ed9}.social-setup .social-wa{color:#168b46}.social-setup .social-li{color:#0a66c2}.social-setup .social-x{color:inherit}.social-setup .social-yt{color:#e41d25}.social-setup .social-ap{color:#e91e63}.social-setup .social-fb{color:#1877f2}
+.social-setup .field-group{margin:0;min-width:0}.social-setup .form-input,.social-setup .form-select{width:100%;min-width:0}
+.social-setup .social-actions{display:flex;justify-content:flex-end;margin-top:18px}
+.social-advanced summary{cursor:pointer;font-weight:600}
+.social-advanced .social-advanced-item{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border,#e5e7eb)}
+.social-advanced .social-url{overflow-wrap:anywhere;word-break:break-word}
+@media(max-width:900px){.social-setup .social-row{grid-template-columns:minmax(0,1fr);gap:8px}.social-setup .social-name{min-height:0;padding-top:0}.social-setup .social-actions .btn{width:100%}}
+</style>
+{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
     <h2>شبکه‌های اجتماعی</h2>
-    <p class="page-desc">لینک‌های شبکه‌های اجتماعی فروشگاه را مدیریت کنید. این لینک‌ها در هدر و فوتر سایت نمایش داده می‌شوند.</p>
+    <p class="page-desc">آدرس صفحه خود در هر شبکه را وارد کنید و محل نمایش آن را انتخاب کنید.</p>
   </div>
-  <a href="{% url 'dashboard:social-link-add' %}" class="btn btn-primary">لینک جدید</a>
 </div>
 
-{% if links %}
-<div class="card">
-  <div class="card-head">
-    <h3>لینک‌ها ({{ links|length }})</h3>
-  </div>
-  <div class="table-wrap"><table>
-    <thead><tr><th>پلتفرم</th><th>عنوان</th><th>آدرس</th><th>هدر</th><th>فوتر</th><th>وضعیت</th><th>ترتیب</th><th>عملیات</th></tr></thead>
-    <tbody>
-    {% for link in links %}
-    <tr>
-      <td>{{ link.get_platform_display }}</td>
-      <td><b>{{ link.title }}</b></td>
-      <td style="direction:ltr;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ link.url }}</td>
-      <td>{% if link.show_in_header %}<span class="badge b-green">بله</span>{% else %}<span class="badge">خیر</span>{% endif %}</td>
-      <td>{% if link.show_in_footer %}<span class="badge b-green">بله</span>{% else %}<span class="badge">خیر</span>{% endif %}</td>
-      <td>{% if link.is_active %}<span class="badge b-green">فعال</span>{% else %}<span class="badge b-amber">غیرفعال</span>{% endif %}</td>
-      <td>{{ link.display_order }}</td>
-      <td style="display:flex;gap:6px">
-        <a class="btn btn-sm" href="{% url 'dashboard:social-link-edit' link.pk %}">ویرایش</a>
-        <form method="post" action="{% url 'dashboard:social-link-toggle' link.pk %}" style="display:inline">{% csrf_token %}<button class="btn btn-sm">{% if link.is_active %}غیرفعال{% else %}فعال{% endif %}</button></form>
-        <form method="post" action="{% url 'dashboard:social-link-delete' link.pk %}" style="display:inline" onsubmit="return confirm('حذف؟')">{% csrf_token %}<button class="btn btn-sm btn-danger">حذف</button></form>
-      </td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-</div>
-{% else %}
-<div class="card">
-  <div class="empty-state">
-    <span class="empty-icon"><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""></span>
-    <div class="empty-title">هنوز لینکی ثبت نشده</div>
-    <p class="empty-desc">با افزودن لینک‌های شبکه‌های اجتماعی، آیکون‌های آن‌ها در هدر و فوتر فروشگاه نمایش داده خواهند شد.</p>
-    <a href="{% url 'dashboard:social-link-add' %}" class="btn btn-primary">افزودن اولین لینک</a>
+<div class="card social-setup">
+  <div class="card-head"><h3>لینک‌های فروشگاه</h3></div>
+  <div style="padding:0 18px 18px">
+    <p class="field-help">فقط لینک‌های دارای آدرس و محل نمایش در سایت نشان داده می‌شوند. برای حذف لینک اصلی یک شبکه، آدرس آن را خالی و ذخیره کنید.</p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="revision" value="{{ revision }}">
+      {% for row in rows %}
+      <div class="social-row" data-social-platform="{{ row.key }}">
+        <div class="social-name"><span class="social-icon {% if row.key == 'instagram' %}social-ig{% elif row.key == 'telegram' %}social-tg{% elif row.key == 'whatsapp' %}social-wa{% elif row.key == 'linkedin' %}social-li{% elif row.key == 'youtube' %}social-yt{% elif row.key == 'aparat' %}social-ap{% elif row.key == 'facebook' %}social-fb{% endif %}" aria-hidden="true">{% include "partials/social_icon.html" with icon=row.icon %}</span><span>{{ row.label }}</span></div>
+        <div class="field-group">
+          <label for="url_{{ row.key }}" class="field-label">آدرس {{ row.label }}</label>
+          <input type="url" name="url_{{ row.key }}" id="url_{{ row.key }}" class="form-input" dir="ltr" maxlength="500" placeholder="https://..." value="{{ row.url }}" {% if row.error %}aria-invalid="true" aria-describedby="error_{{ row.key }}"{% endif %}>
+          {% if row.error %}<span class="field-error" id="error_{{ row.key }}">{{ row.error }}</span>{% endif %}
+          {% if row.has_extra %}<span class="field-help">لینک‌های دیگر این شبکه در تنظیمات پیشرفته باقی می‌مانند.</span>{% endif %}
+        </div>
+        <div class="field-group">
+          <label for="location_{{ row.key }}" class="field-label">محل نمایش {{ row.label }}</label>
+          <select name="location_{{ row.key }}" id="location_{{ row.key }}" class="form-select">
+            {% for value,label in locations %}<option value="{{ value }}" {% if row.location == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      {% endfor %}
+      <p class="field-help">اگر جایگاه شبکه‌های اجتماعی در قالب فعال خاموش باشد، آن را در استودیو طراحی فعال کنید. <a href="{% url 'dashboard:footer-settings' %}">تنظیمات فوتر</a></p>
+      <div class="social-actions"><button type="submit" class="btn btn-primary">ذخیره تغییرات</button></div>
+    </form>
   </div>
 </div>
-{% endif %}
+
+<details class="card social-advanced" style="padding:18px;margin-top:16px">
+  <summary>تنظیمات پیشرفته و لینک‌های اضافی</summary>
+  <p class="field-help">برای افزودن لینک سفارشی یا چند حساب از یک شبکه، تغییر عنوان و ترتیب نمایش، از این بخش استفاده کنید.</p>
+  <a href="{% url 'dashboard:social-link-add' %}" class="btn btn-secondary">لینک اضافی جدید</a>
+  {% for link in links %}
+  <div class="social-advanced-item">
+    <div><strong>{{ link.title }}</strong> · {{ link.get_platform_display }} {% if not link.is_active %}<span class="badge b-amber">غیرفعال</span>{% endif %}
+      <div class="social-url" dir="ltr">{{ link.url }}</div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <a class="btn btn-sm" href="{% url 'dashboard:social-link-edit' link.pk %}">ویرایش</a>
+      <form method="post" action="{% url 'dashboard:social-link-toggle' link.pk %}">{% csrf_token %}<button class="btn btn-sm">{% if link.is_active %}غیرفعال{% else %}فعال{% endif %}</button></form>
+      <a class="btn btn-sm btn-danger" href="{% url 'dashboard:social-link-delete' link.pk %}">حذف</a>
+    </div>
+  </div>
+  {% empty %}
+  <p class="field-help">هنوز لینک اضافی یا سفارشی ندارید.</p>
+  {% endfor %}
+</details>
 {% endblock %}

@@ -16,7 +16,7 @@ import re
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import URLValidator
+from django.core.validators import MaxValueValidator, URLValidator
 from django.db import models
 
 from apps.core.media_paths import StoreMediaPath, upload_display_name
@@ -1284,3 +1284,139 @@ class StoreContactMessage(TimeStampedModel):
     class Meta:
         ordering = ["-created_at", "-pk"]
         indexes = [models.Index(fields=["page", "-created_at"], name="content_contact_page_date")]
+
+
+def validate_popup_link(value):
+    """Allow safe same-site paths or absolute HTTP(S); never protocol-relative URLs."""
+    if not value:
+        return
+    if any(ord(c) < 32 for c in value) or "\\" in value:
+        raise ValidationError("آدرس لینک معتبر نیست.")
+    if value.startswith("/") and not value.startswith("//"):
+        return
+    URLValidator(schemes=["https", "http"])(value)
+
+
+def validate_popup_color(value):
+    if value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise ValidationError("رنگ باید یک کد معتبر شش‌رقمی باشد.")
+
+
+class StorefrontPopup(TimeStampedModel):
+    """Directly managed, tenant-owned campaign; independent of design versions."""
+
+    class Frequency(models.TextChoices):
+        VISIT = "visit", "یک بار در هر بازدید (نشست مرورگر)"
+        DAILY = "daily", "یک بار در هر ۲۴ ساعت"
+        ONCE = "once", "فقط یک بار برای هر مرورگر"
+        PAGE = "page", "در هر بار ورود به صفحه"
+
+    class Scope(models.TextChoices):
+        HOME = "home", "فقط صفحه اول"
+        ALL = "all", "همه صفحات عمومی فروشگاه"
+        SELECTED = "selected", "صفحات انتخابی"
+
+    PAGE_CHOICES = (
+        ("home", "صفحه اول"), ("products", "کالاها"),
+        ("collections", "کالکشن‌ها"), ("journal", "مجله"),
+        ("pages", "صفحات محتوایی"),
+    )
+
+    store = models.ForeignKey("stores.Store", on_delete=models.CASCADE, related_name="storefront_popups")
+    body = models.TextField("متن اطلاعیه", blank=True, max_length=1500)
+    image = models.ImageField("تصویر (اختیاری)", upload_to=StoreMediaPath("popup"), blank=True,
+                              validators=[validate_image_size, validate_image_content])
+    is_active = models.BooleanField("فعال‌سازی", default=True)
+    title = models.CharField("عنوان جداگانه", max_length=120, blank=True)
+    mobile_image = models.ImageField("تصویر جداگانه موبایل", upload_to=StoreMediaPath("popup"), blank=True,
+                                     validators=[validate_image_size, validate_image_content])
+    image_alt = models.CharField("توضیح جایگزین تصویر", max_length=200, blank=True)
+    coupon_code = models.CharField("کد تخفیف قابل کپی", max_length=64, blank=True)
+    button_label = models.CharField("متن دکمه", max_length=60, blank=True)
+    button_url = models.CharField("آدرس دکمه", max_length=500, blank=True, validators=[validate_popup_link])
+    starts_at = models.DateTimeField("شروع نمایش", blank=True, null=True)
+    ends_at = models.DateTimeField("پایان نمایش", blank=True, null=True)
+    frequency = models.CharField("تکرار نمایش", max_length=12, choices=Frequency.choices, default=Frequency.VISIT)
+    scope = models.CharField("محل نمایش", max_length=12, choices=Scope.choices, default=Scope.HOME)
+    selected_pages = models.JSONField("صفحات انتخابی", blank=True, default=list)
+    delay_seconds = models.PositiveSmallIntegerField("تأخیر (ثانیه)", default=1, validators=[
+        MaxValueValidator(60)])
+    priority = models.PositiveSmallIntegerField("اولویت", default=0, validators=[
+        MaxValueValidator(100)])
+    background = models.CharField("رنگ پس‌زمینه", max_length=7, blank=True, validators=[validate_popup_color])
+    foreground = models.CharField("رنگ نوشته", max_length=7, blank=True, validators=[validate_popup_color])
+    size = models.CharField("اندازه پنجره", max_length=10, default="normal",
+                            choices=[("small", "کوچک"), ("normal", "معمولی"), ("large", "بزرگ")])
+    radius = models.CharField("گردی گوشه‌ها", max_length=10, default="normal",
+                              choices=[("none", "صاف"), ("normal", "معمولی"), ("large", "زیاد")])
+    font = models.CharField("اندازه متن", max_length=10, default="normal",
+                            choices=[("small", "کوچک"), ("normal", "معمولی"), ("large", "بزرگ")])
+
+    class Meta:
+        ordering = ["-priority", "-pk"]
+        indexes = [models.Index(fields=["store", "is_active", "-priority"], name="popup_store_active_prio")]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if not (self.body.strip() or self.title.strip() or self.image or self.mobile_image):
+            errors["body"] = "حداقل یک متن یا تصویر وارد کنید."
+        if self.starts_at and self.ends_at and self.starts_at >= self.ends_at:
+            errors["ends_at"] = "پایان نمایش باید بعد از شروع باشد."
+        if bool(self.button_label.strip()) != bool(self.button_url.strip()):
+            errors["button_url"] = "برای دکمه، متن و لینک را با هم وارد کنید."
+        valid_pages = {key for key, _ in self.PAGE_CHOICES}
+        if not isinstance(self.selected_pages, list) or not all(isinstance(p, str) and p in valid_pages for p in self.selected_pages):
+            errors["selected_pages"] = "صفحات انتخابی نامعتبرند."
+        elif self.scope == self.Scope.SELECTED and not self.selected_pages:
+            errors["selected_pages"] = "حداقل یک صفحه انتخاب کنید."
+        if self.background and self.foreground:
+            try:
+                from apps.core.color_utils import contrast_ratio
+                validate_popup_color(self.background)
+                validate_popup_color(self.foreground)
+                if contrast_ratio(self.background, self.foreground) < 4.5:
+                    errors["foreground"] = "رنگ نوشته و پس‌زمینه باید کنتراست کافی داشته باشند (حداقل ۴٫۵ به ۱)."
+            except ValidationError:
+                pass  # field validators report malformed colors separately
+        if errors:
+            raise ValidationError(errors)
+
+    @property
+    def safe_button_url(self):
+        try:
+            validate_popup_link(self.button_url)
+        except ValidationError:
+            return ""
+        return self.button_url
+
+    @property
+    def safe_background(self):
+        try:
+            validate_popup_color(self.background)
+        except ValidationError:
+            return "#FFFFFF"
+        return self.background or "#FFFFFF"
+
+    @property
+    def safe_foreground(self):
+        from apps.core.color_utils import contrast_ratio, foreground_for
+        bg = self.safe_background
+        try:
+            validate_popup_color(self.foreground)
+            if self.foreground and contrast_ratio(self.foreground, bg) >= 4.5:
+                return self.foreground
+        except ValidationError:
+            pass
+        return foreground_for(bg)
+
+
+    @property
+    def desktop_image_url(self):
+        image = self.image or self.mobile_image
+        return image.url if image else ""
+
+    @property
+    def mobile_image_url(self):
+        image = self.mobile_image or self.image
+        return image.url if image else ""

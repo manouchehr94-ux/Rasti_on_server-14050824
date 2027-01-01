@@ -1,0 +1,59 @@
+{% extends "dashboard/base_admin.html" %}
+{% load image_guide storefront_builder_extras %}
+{% block title %}اطلاعیه پاپ‌آپ{% endblock %}
+{% block page_title %}{% if campaign.pk %}ویرایش اطلاعیه{% else %}اطلاعیه جدید{% endif %}{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static_v 'css/storefront_popup.css' %}">{% endblock %}
+{% block content %}
+<div class="popup-editor" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:20px;align-items:start">
+  <form method="post" enctype="multipart/form-data" class="card" id="popup-form">
+    {% csrf_token %}
+    <div class="card-body">
+      {{ form.non_field_errors }}
+      <div class="form-group">{{ form.body.label_tag }}{{ form.body }}{{ form.body.errors }}</div>
+      <div class="form-group">{{ form.image.label_tag }}
+        {% if current_image_url %}<div class="rm-current-wrap"><img src="{{ current_image_url }}" alt="تصویر فعلی"><label class="rm-remove-label">{{ form.remove_image }} حذف تصویر</label></div>{% endif %}
+        {{ form.image }}{{ form.image.errors }}
+        {% image_guide "popup_desktop" "image" %}
+      </div>
+      <label style="display:flex;gap:8px;align-items:center">{{ form.is_active }} نمایش در فروشگاه</label>
+      <p class="muted">پیش‌فرض: صفحه اول، یک بار در هر بازدید، بدون نیاز به انتشار طراحی.</p>
+      <details id="popup-advanced"{% if form.errors %} open{% endif %}>
+        <summary style="cursor:pointer;padding:12px 0;font-weight:600">تنظیمات پیشرفته</summary>
+        <div class="form-group">{{ form.mobile_image.label_tag }}
+          {% if current_mobile_image_url %}<div class="rm-current-wrap"><img src="{{ current_mobile_image_url }}" alt="تصویر موبایل فعلی"><label class="rm-remove-label">{{ form.remove_mobile_image }} حذف تصویر</label></div>{% endif %}
+          {{ form.mobile_image }}{{ form.mobile_image.errors }}
+          {% image_guide "popup_mobile" "mobile_image" %}
+        </div>
+        {% for field in advanced_fields %}<div class="form-group">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+      </details>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px">
+        <button class="btn btn-primary" type="submit">ذخیره اطلاعیه</button>
+        <a class="btn" href="{% url 'dashboard:popup-list' %}">انصراف</a>
+      </div>
+    </div>
+  </form>
+  <section class="card">
+    <div class="card-head"><h2>پیش‌نمایش</h2></div>
+    <div class="card-body" style="background:var(--bg-subtle);display:grid;gap:14px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap" role="group" aria-label="اندازه پیش‌نمایش">
+        <button class="btn" type="button" data-popup-device="desktop" aria-pressed="true">دسکتاپ</button>
+        <button class="btn" type="button" data-popup-device="tablet" aria-pressed="false">تبلت</button>
+        <button class="btn" type="button" data-popup-device="mobile" aria-pressed="false">موبایل</button>
+      </div>
+      <div id="popup-preview-frame" style="width:100%;margin:auto">
+        <div class="rs-popup rs-popup-preview" id="popup-preview" data-desktop-src="{% if current_image_url %}{{ current_image_url }}{% endif %}" data-mobile-src="{% if current_mobile_image_url %}{{ current_mobile_image_url }}{% endif %}">
+          <span class="rs-popup-close" aria-hidden="true" style="text-align:center">×</span>
+          <img class="rs-popup-image" alt="" hidden>
+          <div class="rs-popup-copy">
+            <h2 hidden></h2>
+            <p class="rs-popup-body"></p>
+            <div class="rs-popup-coupon" hidden><code dir="ltr"></code><span>کپی کد</span></div>
+            <span class="rs-popup-cta" hidden></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block extra_js %}<script src="{% static_v 'js/popup_editor.js' %}" defer></script>{% endblock %}

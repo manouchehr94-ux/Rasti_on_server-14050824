@@ -156,7 +156,7 @@ def _bootstrap_and_guard_cli() -> None:
 def _ensure_models_loaded():
     global get_user_model, transaction, ContentFile, Image, ImageDraw
     global BlogPost, Brand, Category, Product, ProductImage, Vendor
-    global HeroSlide, PromotionalBanner, StoryRailItem
+    global FooterSettings, HeroSlide, PromotionalBanner, StoryRailItem
     global StorefrontLayout, StorefrontSection, layout_service, live_hero_service
     global timezone, ShopSettings, Store, StoreDomain, StoreMembership
     global generate_unique_platform_code, User
@@ -166,7 +166,7 @@ def _ensure_models_loaded():
     from PIL import Image, ImageDraw
     from apps.blog.models import BlogPost
     from apps.catalog.models import Brand, Category, Product, ProductImage, Vendor
-    from apps.content.models import HeroSlide, PromotionalBanner, StoryRailItem
+    from apps.content.models import FooterSettings, HeroSlide, PromotionalBanner, StoryRailItem
     from apps.storefront_builder.models import StorefrontLayout, StorefrontSection
     from apps.storefront_builder.services import layout_service, live_hero_service
     from django.utils import timezone
@@ -340,6 +340,8 @@ def main(argv=None):
     # covers, banners, or stories, and never auto-publishes an existing Draft.
     # =========================================================================
     if existing_store is not None:
+        # Repair only a missing singleton; never overwrite existing footer choices.
+        FooterSettings.provision_for(existing_store)
         repaired_legacy: list[int] = []
         added_samples: list[str] = []
 
@@ -423,6 +425,7 @@ def main(argv=None):
         },
     )
     ShopSettings.provision_for(store)
+    FooterSettings.provision_for(store)
     StoreMembership.objects.update_or_create(
         store=store,
         user=user,

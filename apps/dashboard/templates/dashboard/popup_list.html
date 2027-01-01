@@ -1,0 +1,29 @@
+{% extends "dashboard/base_admin.html" %}
+{% block title %}اطلاعیه‌های پاپ‌آپ{% endblock %}
+{% block page_title %}اطلاعیه‌های پاپ‌آپ{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="card-head">
+    <h2>اطلاعیه‌های فروشگاه</h2>
+    <a class="btn btn-primary" href="{% url 'dashboard:popup-add' %}">+ اطلاعیه جدید</a>
+  </div>
+  <div class="card-body">
+    <p>اطلاعیه فعال به صورت مستقیم نمایش داده می‌شود. در هر صفحه فقط اطلاعیه واجد شرایط با بالاترین اولویت نمایش داده می‌شود.</p>
+    {% for item in campaigns %}
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--border)">
+      {% if item.desktop_image_url %}<img src="{{ item.desktop_image_url }}" alt="" style="width:72px;height:72px;object-fit:contain;border-radius:8px">{% endif %}
+      <div style="flex:1;min-width:160px">
+        <strong>{{ item.title|default:item.body|default:"اطلاعیه تصویری"|truncatechars:75 }}</strong>
+        <div>{{ item.is_active|yesno:"فعال,غیرفعال" }} · {{ item.get_scope_display }} · اولویت {{ item.priority }}</div>
+        {% if item.starts_at or item.ends_at %}<small>شروع: {{ item.starts_at|default:"اکنون" }} · پایان: {{ item.ends_at|default:"بدون محدودیت" }}</small>{% endif %}
+      </div>
+      <a class="btn" href="{% url 'dashboard:popup-edit' item.pk %}">ویرایش</a>
+      <form method="post" action="{% url 'dashboard:popup-toggle' item.pk %}">{% csrf_token %}<button class="btn" type="submit">{{ item.is_active|yesno:"غیرفعال‌سازی,فعال‌سازی" }}</button></form>
+      <details><summary>حذف</summary><form method="post" action="{% url 'dashboard:popup-delete' item.pk %}">{% csrf_token %}<button class="btn btn-danger" type="submit">تأیید حذف اطلاعیه</button></form></details>
+    </div>
+    {% empty %}
+    <p>هنوز اطلاعیه‌ای ایجاد نشده است.</p>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

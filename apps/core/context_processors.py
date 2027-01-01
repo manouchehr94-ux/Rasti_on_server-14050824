@@ -447,10 +447,10 @@ def shop_settings(request):
         # شبکه‌های اجتماعی — store_id (نه shop.store) تا از یک query اضافی برای واکشی خودِ Store پرهیز شود
         "SOCIAL_LINKS_FOOTER": SocialLink.objects.filter(
             is_active=True, show_in_footer=True, store_id=shop.store_id,
-        ).order_by("display_order", "id"),
+        ).exclude(url="").order_by("display_order", "id"),
         "SOCIAL_LINKS_HEADER": SocialLink.objects.filter(
             is_active=True, show_in_header=True, store_id=shop.store_id,
-        ).order_by("display_order", "id"),
+        ).exclude(url="").order_by("display_order", "id"),
     }
 
 
