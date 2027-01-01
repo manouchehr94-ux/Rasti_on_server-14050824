@@ -584,8 +584,8 @@ def verify_downloaded_bundle_locally(
     bundle_path: Path,
     expected_repo_id: int,
     expected_target_sha: str,
-    expected_run_id: int,
-    expected_run_attempt: int,
+    expected_run_id: int | None,
+    expected_run_attempt: int | None,
     trust_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Verify cryptographic receipt locally; missing trust or verifier is fatal."""
@@ -606,8 +606,9 @@ def verify_downloaded_bundle_locally(
     except mod.PortableBundleRefused as exc:
         raise SyncError(f"Local signature verification refused: {exc}") from None
     receipt = result["receipt"]
-    if (receipt["repository_id"] != expected_repo_id or receipt["run_id"] != expected_run_id
-            or receipt["run_attempt"] != expected_run_attempt):
+    if (receipt["repository_id"] != expected_repo_id
+            or (expected_run_id is not None and receipt["run_id"] != expected_run_id)
+            or (expected_run_attempt is not None and receipt["run_attempt"] != expected_run_attempt)):
         raise SyncError("Signed bundle repository or run identity mismatch")
     return result
 
@@ -676,8 +677,8 @@ def sync_latest_release(
     full_name = str(gh["repo_slug"])
     _log(f"Step 2/10: Verified repo ID {gh['repo_id']} ({full_name}), main HEAD = {target_sha[:12]}")
 
-    if not SHA40_RE.fullmatch(active_sha) or srv.get("release_source_profile") != "portable_bundle":
-        raise SyncError("Server must be commissioned in portable_bundle mode with a valid active SHA")
+    if not SHA40_RE.fullmatch(active_sha) or srv.get("release_source_profile") not in ("portable_bundle", "hybrid"):
+        raise SyncError("Server must enable portable intake (hybrid or portable_bundle) with a valid active SHA")
     if srv.get("trusted_repo_id") != profile["trusted_repo_id"]:
         raise SyncError("Server trusted repository does not match local profile")
     if trust_dir is None or not trust_dir.is_dir():
@@ -698,54 +699,75 @@ def sync_latest_release(
         _log("Server is already running the latest main commit; snapshot synchronized.")
         return {"ok": True, "already_up_to_date": True, "active_sha": active_sha, "target_sha": target_sha}
 
-    # 5 & 6. Find or dispatch release-candidate.yml and monitor until green
-    run_info = find_or_dispatch_portable_run(
-        full_name=full_name,
-        target_sha=target_sha,
-        source_sha=active_sha,
-        github_token=gh_tok,
-        log_fn=_log,
-    )
-    run_id = run_info["run_id"]
-    run_attempt = run_info["run_attempt"]
-
-    # 7. Download exact portable-bundle-<target_sha> artifact for this run_id
-    code, arts = github_api_json(f"/repos/{full_name}/actions/runs/{run_id}/artifacts?per_page=100", token=gh_tok)
-    if code != 200:
-        raise SyncError(f"Artifact list refused (HTTP {code})")
-    expected_art_name = f"portable-bundle-{target_sha}"
-    matched = [a for a in (arts.get("artifacts") or []) if a.get("name") == expected_art_name and not a.get("expired")]
-    if len(matched) != 1:
-        raise SyncError(f"Expected exactly one artifact {expected_art_name!r} on run #{run_id}")
-    _log(f"Step 7/10: Downloading artifact {expected_art_name} (id={matched[0]['id']})...")
-    art_zip_out = download_github_artifact_zip(repo_slug=full_name, artifact_id=int(matched[0]["id"]), token=gh_tok, incoming_dir=layout["downloads"])
-
-    bundle_path = layout["bundles"] / f"rastisi-{target_sha[:12]}-run{run_id}-a{run_attempt}.rastirelease.zip"
-    with zipfile.ZipFile(art_zip_out, "r") as outer:
-        inner_bundles = [n for n in outer.namelist() if n.endswith(".rastirelease.zip")]
-        if len(inner_bundles) != 1:
-            raise RuntimeError(f"Expected 1 .rastirelease.zip inside artifact, found {inner_bundles}")
-        info = outer.getinfo(inner_bundles[0])
-        if not 0 < info.file_size <= 512 * 1024 * 1024:
-            raise SyncError("Inner bundle size out of bounds")
-        temp_path = bundle_path.with_suffix(".partial")
+    # Re-use only a cryptographically verified, unexpired local bundle for this exact
+    # repository, active server SHA and current main. Never trust its filename alone.
+    local_ver = None
+    for cached in sorted(layout["bundles"].glob(f"rastisi-{target_sha[:12]}-*.rastirelease.zip")):
         try:
-            with outer.open(info) as inp, temp_path.open("wb") as out:
-                shutil.copyfileobj(inp, out, length=1 << 20)
-            os.replace(temp_path, bundle_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
+            checked = verify_downloaded_bundle_locally(
+                bundle_path=cached, expected_repo_id=int(profile["trusted_repo_id"]),
+                expected_target_sha=target_sha, expected_run_id=None,
+                expected_run_attempt=None, trust_dir=trust_dir,
+            )
+            if checked["receipt"]["source_sha"] != active_sha:
+                continue
+            local_ver = checked
+            bundle_path = cached
+            run_id = checked["receipt"]["run_id"]
+            run_attempt = checked["receipt"]["run_attempt"]
+            _log(f"Reusing signed bundle for exact source and target (run #{run_id}).")
+            break
+        except (SyncError, OSError, ValueError):
+            continue
+    if local_ver is None:
+        # 5 & 6. Find or dispatch release-candidate.yml and monitor until green
+        run_info = find_or_dispatch_portable_run(
+            full_name=full_name,
+            target_sha=target_sha,
+            source_sha=active_sha,
+            github_token=gh_tok,
+            log_fn=_log,
+        )
+        run_id = run_info["run_id"]
+        run_attempt = run_info["run_attempt"]
 
-    # 8. Local pre-upload verification
-    _log("Step 8/10: Verifying downloaded bundle digest, receipt identity, and structure locally...")
-    local_ver = verify_downloaded_bundle_locally(
-        bundle_path=bundle_path,
-        expected_repo_id=int(profile["trusted_repo_id"]),
-        expected_target_sha=target_sha,
-        expected_run_id=run_id,
-        expected_run_attempt=run_attempt,
-        trust_dir=trust_dir,
-    )
+        # 7. Download exact portable-bundle-<target_sha> artifact for this run_id
+        code, arts = github_api_json(f"/repos/{full_name}/actions/runs/{run_id}/artifacts?per_page=100", token=gh_tok)
+        if code != 200:
+            raise SyncError(f"Artifact list refused (HTTP {code})")
+        expected_art_name = f"portable-bundle-{target_sha}"
+        matched = [a for a in (arts.get("artifacts") or []) if a.get("name") == expected_art_name and not a.get("expired")]
+        if len(matched) != 1:
+            raise SyncError(f"Expected exactly one artifact {expected_art_name!r} on run #{run_id}")
+        _log(f"Step 7/10: Downloading artifact {expected_art_name} (id={matched[0]['id']})...")
+        art_zip_out = download_github_artifact_zip(repo_slug=full_name, artifact_id=int(matched[0]["id"]), token=gh_tok, incoming_dir=layout["downloads"])
+
+        bundle_path = layout["bundles"] / f"rastisi-{target_sha[:12]}-run{run_id}-a{run_attempt}.rastirelease.zip"
+        with zipfile.ZipFile(art_zip_out, "r") as outer:
+            inner_bundles = [n for n in outer.namelist() if n.endswith(".rastirelease.zip")]
+            if len(inner_bundles) != 1:
+                raise RuntimeError(f"Expected 1 .rastirelease.zip inside artifact, found {inner_bundles}")
+            info = outer.getinfo(inner_bundles[0])
+            if not 0 < info.file_size <= 512 * 1024 * 1024:
+                raise SyncError("Inner bundle size out of bounds")
+            temp_path = bundle_path.with_suffix(".partial")
+            try:
+                with outer.open(info) as inp, temp_path.open("wb") as out:
+                    shutil.copyfileobj(inp, out, length=1 << 20)
+                os.replace(temp_path, bundle_path)
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+        # 8. Local pre-upload verification
+        _log("Step 8/10: Verifying downloaded bundle digest, receipt identity, and structure locally...")
+        local_ver = verify_downloaded_bundle_locally(
+            bundle_path=bundle_path,
+            expected_repo_id=int(profile["trusted_repo_id"]),
+            expected_target_sha=target_sha,
+            expected_run_id=run_id,
+            expected_run_attempt=run_attempt,
+            trust_dir=trust_dir,
+        )
 
     if local_ver["receipt"]["source_sha"] != active_sha:
         raise SyncError("Signed bundle source does not match active server SHA")
@@ -801,6 +823,8 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--upload-token-env", default="RASTISI_PORTABLE_UPLOAD_TOKEN")
     p_sync.add_argument("--skip-git-snapshot", action="store_true")
 
+    sub.add_parser("download-main", help="Download tracked main only; no server or upload credentials")
+
     p_status = sub.add_parser("status", help="Show active server SHA vs latest verified GitHub main")
     p_status.add_argument("--upload-token-env", default="RASTISI_PORTABLE_UPLOAD_TOKEN")
 
@@ -827,6 +851,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         profile = load_profile(root)
+        if args.cmd == "download-main":
+            gh_tok = resolve_github_token()
+            gh = verify_github_repo_and_head(profile, gh_tok)
+            snapshot = sync_local_git_and_snapshot(
+                layout=dirs, clone_url=f"https://github.com/{gh['repo_slug']}.git",
+                target_sha=gh["head_sha"], github_token=gh_tok,
+            )
+            print(json.dumps({"ok": True, "sha": gh["head_sha"], "snapshot": str(snapshot)}, ensure_ascii=False))
+            return 0
         if args.cmd == "sync":
             up_tok = os.environ.get(args.upload_token_env, "").strip() or getpass.getpass("Scoped upload token: ")
             tdir = Path(args.trust_dir) if args.trust_dir else (Path(profile["trust_dir"]) if profile.get("trust_dir") else None)
@@ -870,7 +903,13 @@ def main(argv: list[str] | None = None) -> int:
             append_log(dirs["logs"], f"Uploaded bundle {bundle_path.name} -> session={res.get('session_id')}")
             report_path = dirs["reports"] / f"upload-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json"
             report_path.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            final = poll_server_upload_completion(
+                server_url=profile["server_url"], upload_token=up_tok, session_id=res["session_id"],
+            )
+            link = final.get("candidate_url") or ""
+            if not link.startswith("/ops/releases/") or not final.get("candidate_id"):
+                raise SyncError("Verified upload did not return a valid candidate link")
+            print(json.dumps({"ok": True, "candidate_url": profile["server_url"] + link}, ensure_ascii=False, indent=2))
             return 0
     except (SyncError, ValueError, OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         append_log(dirs["logs"], f"ERROR: {exc}")

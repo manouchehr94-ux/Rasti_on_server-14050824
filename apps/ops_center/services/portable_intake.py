@@ -55,6 +55,7 @@ RATE_LIMIT_MAX_INITS_PER_WINDOW = 20
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_GITHUB_LIVE = "github_live"
 SOURCE_PORTABLE_BUNDLE = "portable_bundle"
+PROFILE_HYBRID = "hybrid"
 
 
 class PortableIntakeError(ValueError):
@@ -62,7 +63,7 @@ class PortableIntakeError(ValueError):
 
 
 def get_release_source_profile() -> str:
-    """Return host-controlled release source profile ('portable_bundle' or 'github_live').
+    """Return host-controlled release source profile ('portable_bundle', 'github_live', or 'hybrid').
 
     Canonical key: ``RASTISI_RELEASE_SOURCE`` (deprecated alias ``RASTISI_RELEASE_SOURCE_PROFILE``).
     Strictly read from trusted host settings/environment, never from query params or writable DB.
@@ -76,7 +77,7 @@ def get_release_source_profile() -> str:
     val = next(iter(values), "")
     if not val:
         return SOURCE_GITHUB_LIVE
-    if val in (SOURCE_PORTABLE_BUNDLE, SOURCE_GITHUB_LIVE):
+    if val in (SOURCE_PORTABLE_BUNDLE, SOURCE_GITHUB_LIVE, PROFILE_HYBRID):
         return val
     raise PortableIntakeError(f"پروفایل منبع انتشار نامعتبر است (fail-closed): {val!r}")
 
@@ -89,7 +90,7 @@ def get_trusted_repository_id() -> int | None:
         ids = {int(v) for v in raw_values}
         if len(ids) > 1 or any(v <= 0 for v in ids):
             raise ValueError("conflicting repository IDs")
-        if is_portable_mode():
+        if portable_enabled():
             pb = _load_portable_bundle_module()
             policy, _, _ = pb.load_trust_policy(get_portable_trust_dir())
             rid = int(policy["trusted_repository_id"])
@@ -98,13 +99,24 @@ def get_trusted_repository_id() -> int | None:
             return rid
         return next(iter(ids), None)
     except Exception as exc:
-        if is_portable_mode():
+        if portable_enabled():
             raise PortableIntakeError("Root trust policy/repository identity unavailable") from exc
         return None
 
 
 def is_portable_mode() -> bool:
     return get_release_source_profile() == SOURCE_PORTABLE_BUNDLE
+
+
+def portable_enabled() -> bool:
+    return get_release_source_profile() in (SOURCE_PORTABLE_BUNDLE, PROFILE_HYBRID)
+
+
+def candidate_uses_portable(candidate: ReleaseCandidate) -> bool:
+    """Select proof by candidate; never silently downgrade a portable receipt."""
+    return bool(getattr(candidate, "ci_source", "") == SOURCE_PORTABLE_BUNDLE
+                or getattr(candidate, "receipt_sha256", "")
+                or getattr(candidate, "portable_bundle_sha256", ""))
 
 
 def _intake_dir(key: str, name: str) -> Path:
@@ -203,8 +215,11 @@ def has_trusted_portable_bundle(candidate: ReleaseCandidate) -> bool:
     digest = (getattr(candidate, "portable_bundle_sha256", "") or "").strip().lower()
     if not SHA256_RE.fullmatch(digest):
         return False
-    bpath = _trusted_bundle_path(digest)
-    return bpath.is_file() and not bpath.is_symlink()
+    try:
+        bpath = _trusted_bundle_path(digest)
+        return bpath.is_file() and not bpath.is_symlink()
+    except (PortableIntakeError, OSError):
+        return False
 
 
 def _quarantine_file_path(upload: PortableBundleUpload) -> Path:
@@ -236,7 +251,7 @@ def init_or_resume_upload(
     principal: str = "",
 ) -> PortableBundleUpload:
     """Create or resume an idempotent quarantine upload session bound to principal + digest + size."""
-    if not is_portable_mode():
+    if not portable_enabled():
         raise PortableIntakeError("Portable intake is disabled in this release source profile")
     eff_principal = principal or resolve_principal(user=user)
     digest = (bundle_sha256 or "").strip().lower()
@@ -466,6 +481,8 @@ def finalize_upload(
 
 def ingest_direct_uploaded_file(*, user, uploaded_file) -> tuple[PortableBundleUpload, OpsOperationJob]:
     """Stream a browser-uploaded .rastirelease.zip safely into quarantine and queue worker verification."""
+    if not portable_enabled():
+        raise PortableIntakeError("Portable intake is disabled in this release source profile")
     total_size = int(getattr(uploaded_file, "size", 0) or 0)
     if not 0 < total_size <= MAX_UPLOAD_BYTES:
         raise PortableIntakeError("حجم فایل ارسالی نامعتبر یا بیش از سقف مجاز است.")
@@ -525,7 +542,7 @@ def process_portable_bundle_import(job: OpsOperationJob) -> dict[str, Any]:
     tmp_t = None
     try:
         qpath = _quarantine_file_path(upload)
-        if not is_portable_mode():
+        if not portable_enabled():
             raise PortableIntakeError("Portable intake disabled by host configuration")
         if upload.revoked_at or not upload.expires_at or upload.expires_at <= timezone.now():
             raise PortableIntakeError("Upload session expired or revoked")
@@ -552,6 +569,8 @@ def process_portable_bundle_import(job: OpsOperationJob) -> dict[str, Any]:
         # Verify the exact private, worker-owned bytes that will be published.
         verified = PB.verify_portable_bundle(Path(tmp_t), trust_dir=get_portable_trust_dir(),
                                              expected_source_sha=active_sha)
+        if int(verified["receipt"]["repository_id"]) != get_trusted_repository_id():
+            raise PortableIntakeError("Portable receipt repository differs from host trust anchor")
         if verified["bundle_sha256"] != upload.bundle_sha256:
             raise PortableIntakeError("Quarantine digest changed after finalization")
         os.chmod(tmp_t, 0o440)
@@ -663,6 +682,8 @@ def verify_candidate_portable_bundle_authoritative(
     Never trusts writable DB fields alone: re-verifies cryptographic signature, trust policy,
     active source SHA, and exact candidate bindings directly against the immutable bundle file.
     """
+    if not portable_enabled():
+        raise PermissionError("Portable release proof disabled by host policy")
     if cand.is_superseded_by_repo_change:
         raise PermissionError("Candidate was superseded by a repository identity change")
     if cand.ci_source != SOURCE_PORTABLE_BUNDLE or not cand.portable_bundle_sha256 or not cand.receipt_sha256:
@@ -685,6 +706,8 @@ def verify_candidate_portable_bundle_authoritative(
         raise PermissionError(f"Offline portable bundle verification failed: {exc}") from None
 
     receipt = verified["receipt"]
+    if int(receipt["repository_id"]) != get_trusted_repository_id():
+        raise PermissionError("Portable receipt repository differs from host trust anchor")
     if (
         verified["receipt_sha256"] != cand.receipt_sha256
         or verified["bundle_sha256"] != cand.portable_bundle_sha256

@@ -169,7 +169,7 @@ def _get_active_workflow_banner_context(*, health: dict | None = None, main_sync
             ),
         }
 
-    if candidate_id is not None:
+    if candidate_id is not None or portable_intake.is_portable_mode():
         return None
 
     active_build = (
@@ -599,6 +599,9 @@ def ops_ci_sync(request, pk: int):
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
     paths = engine.get_state_paths()
     now = timezone.now()
+    if portable_intake.candidate_uses_portable(cand):
+        messages.info(request, "بسته قابل حمل با رسید امضاشده بررسی می‌شود؛ برای رسید تازه، بسته جدید ارسال کنید.")
+        return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
     res = ci_integration.sync_candidate_ci(cand)
     status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else (
         OpsOperationJob.STATUS_UNAVAILABLE if res["ci_status"] == ReleaseCandidate.CI_UNAVAILABLE else OpsOperationJob.STATUS_FAILED
@@ -761,6 +764,16 @@ def ops_releases(request):
         elif config.ci_repo_slug:
             cand_qs = cand_qs.filter(ci_repo_slug=config.ci_repo_slug)
         main_head_candidate = cand_qs.order_by("-id").first()
+        if main_head_candidate is None and effective_repo_id and portable_intake.portable_enabled():
+            # Only live main, exact source/repo and unexpired receipt; disk trust checked again at stage.
+            portable_qs = ReleaseCandidate.objects.filter(
+                source_sha=active_sha, target_sha=main_head_sha, ci_repo_id=effective_repo_id,
+                ci_source="portable_bundle", ci_status=ReleaseCandidate.CI_VERIFIED,
+                receipt_expires_at__gt=timezone.now(), is_superseded_by_repo_change=False,
+            ).exclude(status=ReleaseCandidate.STATUS_ROLLED_BACK)
+            main_head_candidate = next(
+                (c for c in portable_qs.order_by("-id")[:8] if portable_intake.has_trusted_portable_bundle(c)), None
+            )
     else:
         main_head_candidate = None
     can_dispatch_new_build = bool(
@@ -787,6 +800,7 @@ def ops_releases(request):
             "active_workflow_banner": active_workflow_banner,
             "risk_choices": ReleaseCandidate.RISK_CHOICES,
             "portable_mode": portable_mode,
+            "portable_enabled": portable_intake.portable_enabled(),
             "release_source_profile": portable_intake.get_release_source_profile(),
             "recent_portable_uploads": list(
                 PortableBundleUpload.objects.select_related("uploaded_by", "release_candidate", "import_job")[:8]
@@ -1422,6 +1436,9 @@ def ops_bug_detail(request, pk: int):
 def ops_bug_sync_ci(request, pk: int):
     """UX-16: Verify CI status of bug's fix_commit_sha without auto-closing the bug."""
     bug = get_object_or_404(OpsBugReport, pk=pk)
+    if portable_intake.is_portable_mode():
+        messages.error(request, "بررسی مستقیم GitHub در حالت مستقل از GitHub غیرفعال است.")
+        return redirect("portal_platform_admin:ops-bug-detail", pk=pk)
     res = ci_integration.sync_bug_fix_ci(bug)
     _audit(
         request.user,
@@ -1584,6 +1601,9 @@ def ops_automation(request):
         config.alert_webhook_url = (request.POST.get("alert_webhook_url") or "").strip()[:500] or None
         raw_repo = (request.POST.get("ci_repo_slug") or config.ci_repo_slug).strip()[:255]
         if raw_repo != config.ci_repo_slug or (request.POST.get("verify_repo") == "1"):
+            if portable_intake.is_portable_mode():
+                messages.error(request, "تغییر هویت مخزن در حالت مستقل باید از مسیر اعتماد سرور انجام شود.")
+                return redirect("portal_platform_admin:ops-automation")
             try:
                 parsed_slug = ci_integration.parse_github_repo_input(raw_repo)
             except ValueError as exc:
@@ -3287,6 +3307,8 @@ def _portable_api_auth_actor(request, *, require_write: bool = False):
     """
     from django.middleware.csrf import CsrfViewMiddleware
 
+    if require_write and not portable_intake.portable_enabled():
+        return False, None, "", JsonResponse({"ok": False, "error": "Portable intake disabled by host policy"}, status=403)
     auth_hdr = request.META.get("HTTP_AUTHORIZATION", "")
     if auth_hdr:
         if portable_intake.verify_scoped_upload_token(auth_hdr):
@@ -3328,7 +3350,7 @@ def ops_portable_status_json(request):
     cfg = OpsAutomationConfig.get_solo()
     try:
         profile = portable_intake.get_release_source_profile()
-        repo_id = portable_intake.get_trusted_repository_id() if profile == "portable_bundle" else cfg.ci_repo_id
+        repo_id = portable_intake.get_trusted_repository_id() if portable_intake.portable_enabled() else cfg.ci_repo_id
     except portable_intake.PortableIntakeError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=503)
     return JsonResponse(
@@ -3341,7 +3363,7 @@ def ops_portable_status_json(request):
             "repo_slug": cfg.ci_repo_slug,
             "chunk_size": portable_intake.CHUNK_SIZE_BYTES,
             "max_upload_bytes": portable_intake.MAX_UPLOAD_BYTES,
-            "tooling_version": str((health.get("tooling") or {}).get("installed_version") or ""),
+            "tooling_version": str(health.get("installed_tooling_version") or ""),
         }
     )
 

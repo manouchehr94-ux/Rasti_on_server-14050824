@@ -236,6 +236,8 @@ class PortableGateAndLifecycleTests(SandboxTestCase):
             "expires_at": now + 600,
         }
         grant.update(overrides)
+        if grant["schema"] == 1:
+            grant = {k: v for k, v in grant.items() if k in OA.KEYS}
         payload = json.dumps(grant, sort_keys=True, separators=(",", ":")).encode("utf-8")
         path = self.sbx.root / ("v2-payload-" + run_id)
         path.write_bytes(payload)
@@ -273,7 +275,46 @@ class PortableGateAndLifecycleTests(SandboxTestCase):
         self.assertTrue((self.sbx.base / "releases" / rid / "portable-receipt" / "final-receipt.json").is_file())
         self.assertTrue((self.sbx.base / "releases" / rid / "portable-receipt" / "final-receipt.sig").is_file())
 
-    def test_p012_p014_p016_full_official_portable_stage_activate_health_and_rollback(self):
+    def test_hybrid_real_direct_and_portable_stage_distinct_owner_proof(self):
+        self.sbx.conf.write_text(self.sbx.conf.read_text().replace(
+            "release_source = portable_bundle", "release_source = hybrid"))
+        bundle, sha, tar_sha, _, receipt_sha = self._build_portable_bundle()
+        tar = self.sbx.root / "direct.tar.gz"
+        import zipfile
+        with zipfile.ZipFile(bundle) as archive:
+            tar.write_bytes(archive.read("release.tar.gz"))
+        self.sbx._seed_venv()
+        direct = self.client("stage", "--sha", sha, "--sha256", tar_sha, "--artifact", str(tar),
+                             "--run", "20261230T120000Z-" + "31" * 16)
+        self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        direct_id = direct.stdout.strip().splitlines()[-1]
+        # Both paths have the exact same target and tar, but their proof identities differ.
+        time.sleep(1.1)
+        portable = self.client("stage", "--sha", sha, "--sha256", tar_sha, "--portable-bundle", str(bundle),
+                               "--run", "20261230T120000Z-" + "32" * 16)
+        self.assertEqual(portable.returncode, 0, portable.stdout + portable.stderr)
+        portable_id = portable.stdout.strip().splitlines()[-1]
+        self.assertNotEqual(direct_id, portable_id)
+        evidence = self._prepare_backup(target_sha=sha, artifact_sha256=tar_sha)
+        wrong = "20261230T120500Z-" + "33" * 16
+        self._issue_v2_grant(wrong, "activate", portable_id, evidence=evidence, schema=1)
+        denied = self.client("activate", "--release", portable_id, "--sha", sha, "--from-sha", self.legacy_sha,
+                             "--owner-ci-run", str(CI_RUN_ID), "--run", wrong)
+        self.assertEqual(denied.returncode, C.EXIT_POLICY, denied.stdout + denied.stderr)
+        self.assertIn("schema v2", denied.stdout + denied.stderr)
+        right = "20261230T120500Z-" + "34" * 16
+        self._issue_v2_grant(right, "activate", direct_id, evidence=evidence, schema=1)
+        ok = self.client("activate", "--release", direct_id, "--sha", sha, "--from-sha", self.legacy_sha,
+                         "--owner-ci-run", str(CI_RUN_ID), "--run", right)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertServing(direct_id)
+
+    def test_hybrid_full_portable_lifecycle_with_direct_gate_available(self):
+        self.sbx.conf.write_text(self.sbx.conf.read_text().replace(
+            "release_source = portable_bundle", "release_source = hybrid"))
+        self.test_p012_p014_p016_full_official_portable_stage_activate_health_and_rollback(hybrid=True)
+
+    def test_p012_p014_p016_full_official_portable_stage_activate_health_and_rollback(self, hybrid=False):
         """P0-12/P0-14/P0-16: Full real chain remote_client -> local_gate_ssh -> rastisi_gate_local -> rastisi_gate -> rastisi_release
         including resumable upload, idempotency, official activate, health check, negative rollback grants, and official rollback to legacy."""
         legacy_id = self.current()
@@ -282,8 +323,11 @@ class PortableGateAndLifecycleTests(SandboxTestCase):
 
         # P0-15: Legacy tar upload verb is strictly blocked by Gate in portable_bundle mode
         leg_block = self.gate(f"upload-offset {sha} {tar_sha} 1024")
-        self.assertEqual(leg_block.returncode, C.EXIT_POLICY)
-        self.assertIn(b"disabled in portable_bundle mode", leg_block.stderr)
+        if hybrid:
+            self.assertEqual(leg_block.returncode, 0, leg_block.stderr)
+        else:
+            self.assertEqual(leg_block.returncode, C.EXIT_POLICY)
+            self.assertIn(b"disabled in portable_bundle mode", leg_block.stderr)
 
         # P0-12: Symlink path refused by remote_client (O_NOFOLLOW)
         sym = self.sbx.root / "sym.zip"
@@ -376,8 +420,9 @@ class PortableGateAndLifecycleTests(SandboxTestCase):
         with self.assertRaises(C.ConfigError):
             C.resolve_release_source(env={"RASTISI_RELEASE_SOURCE": "portable_bundle", "RASTISI_RELEASE_SOURCE_PROFILE": "github_live"})
         # Invalid env value
+        self.assertEqual(C.resolve_release_source(env={"RASTISI_RELEASE_SOURCE": "hybrid"}), "hybrid")
         with self.assertRaises(C.ConfigError):
-            C.resolve_release_source(env={"RASTISI_RELEASE_SOURCE": "hybrid"})
+            C.resolve_release_source(env={"RASTISI_RELEASE_SOURCE": "invalid"})
         # Conflict between deploy.conf (portable_bundle) and env (github_live)
         cfg = C.Config(self.sbx.conf)
         with self.assertRaises(C.ConfigError):

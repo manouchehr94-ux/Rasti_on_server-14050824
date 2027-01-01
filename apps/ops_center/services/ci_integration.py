@@ -1096,6 +1096,12 @@ def sync_candidate_ci(
     source_override: str | None = None,
 ) -> dict[str, Any]:
     """Synchronize authoritative CI & migration evidence onto a ``ReleaseCandidate`` (fail closed)."""
+    from . import portable_intake
+    if portable_intake.candidate_uses_portable(candidate):
+        # Never mutate the proof source or signed receipt via the GitHub refresh path.
+        return {"ok": False, "ci_status": candidate.ci_status, "ci_source": candidate.ci_source,
+                "summary": "Portable candidates require a fresh signed bundle, not a GitHub CI refresh.",
+                "jobs_passed": candidate.ci_jobs_passed, "jobs_total": candidate.ci_jobs_total}
     config = OpsAutomationConfig.get_solo()
     source = ""
     payload = evidence_payload

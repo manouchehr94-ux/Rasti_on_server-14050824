@@ -37,13 +37,13 @@ KEYS_V2 = KEYS | frozenset({
 })
 
 
-def _trusted_repo_id_for(cfg):
+def _trusted_repo_id_for(cfg, *, portable=False):
     raw_values = [v for v in (cfg.get("trusted_repository_id"), os.environ.get("RASTISI_TRUSTED_GITHUB_REPO_ID")) if v not in (None, "")]
     try:
         ids = {int(v) for v in raw_values}
         if len(ids) > 1 or any(v <= 0 for v in ids):
             raise ValueError("conflicting repository identity")
-        if C.resolve_release_source(cfg) == "portable_bundle":
+        if portable or C.resolve_release_source(cfg) == "portable_bundle":
             import portable_bundle as PB
             tdir = Path(cfg.get("portable_trust_dir")) if cfg.get("portable_trust_dir") else None
             policy, _, _ = PB.load_trust_policy(tdir)
@@ -177,8 +177,8 @@ def verified_payload(cfg, run_id, now=None):
                 raise GrantRefused("owner grant host or run identity differs")
             if type(grant["repository_id"]) is not int or grant["repository_id"] <= 0:
                 raise GrantRefused("owner grant schema v2 requires a valid numeric repository_id")
-            expected_repo_id = _trusted_repo_id_for(cfg)
-            if (release_source_cfg == "portable_bundle" and expected_repo_id is None) or (expected_repo_id is not None and grant["repository_id"] != expected_repo_id):
+            expected_repo_id = _trusted_repo_id_for(cfg, portable=grant["release_source"] == "portable_bundle")
+            if (grant["release_source"] == "portable_bundle" and expected_repo_id is None) or (expected_repo_id is not None and grant["repository_id"] != expected_repo_id):
                 raise GrantRefused("owner grant repository_id does not match trusted host anchor")
             if grant["release_source"] not in ("portable_bundle", "github_live"):
                 raise GrantRefused("owner grant release_source is invalid")
@@ -229,6 +229,13 @@ def verify_and_consume(cfg, st, run_id, operation, release_id, *, source_sha="",
     if grant["artifact_sha256"] != artifact:
         raise GrantRefused("owner grant artifact differs from the staged release")
     if operation == "activate":
+        target_portable = target.get("release_source") == "portable_bundle"
+        if target.get("release_source", "github_live") not in ("portable_bundle", "github_live"):
+            raise GrantRefused("unknown staged release proof source")
+        if target_portable and (grant["schema"] != 2 or grant.get("release_source") != "portable_bundle"):
+            raise GrantRefused("portable staged release requires its own schema v2 grant")
+        if not target_portable and grant.get("release_source") == "portable_bundle":
+            raise GrantRefused("portable grant cannot authorize a direct staged release")
         level = (target.get("migration_report") or {}).get("level")
         if (source_sha != current_sha or target_sha != desired_sha
                 or not C.SHA256_RE.fullmatch(artifact)
@@ -293,6 +300,10 @@ def verify_and_consume(cfg, st, run_id, operation, release_id, *, source_sha="",
                 ):
                     raise GrantRefused("re-verified portable bundle conflicts with owner grant or staged metadata")
     else:
+        if C.resolve_release_source(cfg) == "hybrid" and "portable_bundle" in (
+                current.get("release_source"), target.get("release_source")):
+            if grant["schema"] != 2 or grant.get("release_source") != "portable_bundle":
+                raise GrantRefused("rollback involving a portable release requires schema v2")
         # Do not invent a new backup requirement for an emergency rollback.
         # Existing incident, migration compatibility and rollback target rules
         # remain mandatory; the owner signs the exact current and target SHAs.

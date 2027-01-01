@@ -259,6 +259,8 @@ def stage_locked(cfg, st, args):
     if release_source_profile == "portable_bundle" and not portable_bundle_arg:
         raise Abort(C.EXIT_POLICY, "portable_bundle mode requires --portable-bundle verified archive for staging")
 
+    if release_source_profile == "github_live" and portable_bundle_arg:
+        raise Abort(C.EXIT_POLICY, "portable staging is disabled by github_live host policy")
     artifact_arg = (getattr(args, "artifact", "") or "").strip()
     portable_verified = None
     portable_bundle_path = None
@@ -309,6 +311,8 @@ def stage_locked(cfg, st, args):
                 continue
             previous = C.read_json(candidate / "release.json", {})
             if previous.get("sha") == args.sha and previous.get("artifact_sha256") == actual:
+                if portable_verified is None and previous.get("release_source") == "portable_bundle":
+                    continue
                 if portable_verified is not None:
                     if (
                         previous.get("release_source") != "portable_bundle"
@@ -382,6 +386,7 @@ def stage_locked(cfg, st, args):
         meta = dict(manifest, id=release_id, staged_at=C.utc_stamp(), venv_key=lock_key, kind="release")
         meta["artifact_sha256"] = actual
         meta["manifest_sha256"] = manifest_sha256
+        meta["release_source"] = "github_live"
         if portable_verified is not None:
             rec = portable_verified["receipt"]
             meta["release_source"] = "portable_bundle"
@@ -783,7 +788,9 @@ def cmd_activate(cfg, args):
     runner = Runner(cfg, st, run_id, "activate")
     try:
         check_offline_maintenance(cfg)
-        if os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1":
+        rel_meta = read_release(cfg, args.id)
+        if (os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1"
+                or rel_meta.get("release_source") == "portable_bundle"):
             require_independent_owner_grant(cfg, st, runner, args, "activate", args.id)
         return do_activate(cfg, st, runner, args)
     except Abort as exc:
@@ -1070,7 +1077,9 @@ def do_activate(cfg, st, runner, args):
         raise Abort(C.EXIT_POLICY, str(exc))
     rel_id = args.id
     rel_meta = read_release(cfg, rel_id)
-    if release_source_cfg == "portable_bundle":
+    if release_source_cfg == "github_live" and rel_meta.get("release_source") == "portable_bundle":
+        raise Abort(C.EXIT_POLICY, "portable activation is disabled by github_live host policy")
+    if release_source_cfg == "portable_bundle" or rel_meta.get("release_source") == "portable_bundle":
         rel_dir_chk = cfg.releases / rel_id
         if (
             rel_meta.get("release_source") != "portable_bundle"

@@ -1337,9 +1337,11 @@ def evaluate_release_gates(
     else:
         allowed_ci_sources = AUTHORITATIVE_CI_SOURCES if strict_prod else PREVIEW_ALLOWED_CI_SOURCES
     ci_source_ok = (candidate.ci_source or "") in allowed_ci_sources
+    if _pi.candidate_uses_portable(candidate):
+        ci_source_ok = ci_source_ok and _pi.portable_enabled() and candidate.ci_source == "portable_bundle"
     portable_binding_ok = True
     portable_block_reason = ""
-    if (candidate.ci_source or "") == "portable_bundle":
+    if _pi.candidate_uses_portable(candidate):
         if not (getattr(candidate, "receipt_sha256", "") and getattr(candidate, "portable_bundle_sha256", "")):
             portable_binding_ok = False
             portable_block_reason = "بسته قابل حمل فاقد اثرانگشت رسید امضاشده (receipt_sha256) یا فایل معتبر است."
@@ -3620,6 +3622,19 @@ def is_candidate_stage_verified(
     if meta_art != cand_art:
         return False, "اثرانگشت artifact_sha256 در release.json با کاندید منطبق نیست."
 
+    if is_prod:
+        from . import portable_intake as _pi
+        staged_portable = meta.get("release_source") == "portable_bundle"
+        if staged_portable != _pi.candidate_uses_portable(candidate):
+            return False, "منبع اثبات بسته مرحله‌بندی‌شده با کاندید متفاوت است."
+        if staged_portable and (
+            meta.get("receipt_sha256") != candidate.receipt_sha256
+            or meta.get("portable_bundle_sha256") != candidate.portable_bundle_sha256
+            or meta.get("repository_id") != candidate.ci_repo_id
+            or meta.get("ci_run_attempt") != candidate.ci_run_attempt
+        ):
+            return False, "رسید یا هویت بسته مرحله‌بندی‌شده با کاندید منطبق نیست."
+
     mig = meta.get("migration_report")
     if mig is not None:
         if not isinstance(mig, dict):
@@ -3974,7 +3989,7 @@ def trigger_release_stage(
         pre_already_staged, _ = is_candidate_stage_verified(candidate, paths["release_state_dir"], strict_production=True)
         if not resolved_path and not pre_already_staged:
             from . import portable_intake as _pi
-            is_portable_cand = _pi.is_portable_mode() or (candidate.ci_source or "") == _pi.SOURCE_PORTABLE_BUNDLE
+            is_portable_cand = _pi.candidate_uses_portable(candidate)
             if is_portable_cand:
                 if not _pi.has_trusted_portable_bundle(candidate):
                     return OpsOperationJob.objects.create(
@@ -4520,7 +4535,7 @@ def build_activation_owner_intent(
     }
     from apps.ops_center.services import portable_intake
 
-    if candidate.ci_source == portable_intake.SOURCE_PORTABLE_BUNDLE or portable_intake.is_portable_mode():
+    if portable_intake.candidate_uses_portable(candidate):
         if not candidate.receipt_sha256 or not candidate.ci_repo_id:
             return (
                 False,
@@ -4656,8 +4671,10 @@ def build_rollback_owner_intent(
         "manifest_sha256": "",
         "evidence_sha256": "",
     }
-    if portable_intake.is_portable_mode():
-        active_meta = _read_release_meta(rdir, active.get("current_release_id") or active.get("current") or "")
+    active_meta = _read_release_meta(rdir, active.get("current_release_id") or active.get("current") or "")
+    if (portable_intake.is_portable_mode()
+            or (portable_intake.portable_enabled()
+                and "portable_bundle" in (active_meta.get("release_source"), target_meta.get("release_source")))):
         repo_id = (
             portable_intake.get_trusted_repository_id()
             or target_meta.get("repository_id")

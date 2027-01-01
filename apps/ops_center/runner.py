@@ -738,9 +738,11 @@ def _verify_live_github_release(cand: ReleaseCandidate) -> None:
 
 def _verify_release_source(cand: ReleaseCandidate) -> None:
     """Verify candidate authenticity via the active host-controlled release source profile."""
-    if portable_intake.is_portable_mode():
+    if portable_intake.candidate_uses_portable(cand):
         portable_intake.verify_candidate_portable_bundle_authoritative(cand)
         return
+    if portable_intake.is_portable_mode():
+        raise PermissionError("Direct GitHub release disabled by host policy")
     _verify_live_github_release(cand)
 
 
@@ -759,6 +761,14 @@ def _verify_staged_release_metadata(cand: ReleaseCandidate) -> tuple[bool, str, 
         return False, f"SHA موجود در release.json ({staged_sha[:12]}) با target_sha کاندید منطبق نیست.", rel_id
     if not staged_artifact or staged_artifact != cand.artifact_sha256:
         return False, "اثرانگشت artifact_sha256 در release.json با کاندید انتشار منطبق نیست.", rel_id
+    staged_portable = meta.get("release_source") == "portable_bundle"
+    if staged_portable != portable_intake.candidate_uses_portable(cand):
+        return False, "staged release proof source differs from candidate", rel_id
+    if staged_portable and (meta.get("receipt_sha256") != cand.receipt_sha256
+            or meta.get("portable_bundle_sha256") != cand.portable_bundle_sha256
+            or meta.get("repository_id") != cand.ci_repo_id
+            or meta.get("ci_run_attempt") != cand.ci_run_attempt):
+        return False, "staged portable proof binding differs from candidate", rel_id
     return True, "ok", rel_id
 
 
@@ -1015,7 +1025,7 @@ def execute_claimed_job(
             cand = job.release_candidate
             artifact_path = (job.target_release_id or "").strip()
             portable_bundle_path = ""
-            if cand is not None and (portable_intake.is_portable_mode() or cand.ci_source == portable_intake.SOURCE_PORTABLE_BUNDLE):
+            if cand is not None and portable_intake.candidate_uses_portable(cand):
                 progress.report("worker.verify")
                 trusted_dir = ci_integration._trusted_artifacts_dir() or portable_intake.get_trusted_bundles_dir()
                 extracted_tar = Path(trusted_dir) / f"portable-verified-{cand.target_sha[:12]}-{cand.artifact_sha256[:12]}.tar.gz"
@@ -1023,6 +1033,8 @@ def execute_claimed_job(
                 portable_bundle_path = str(verified_portable.get("trusted_bundle_path") or "")
                 steps.append(engine._step("بازراستی‌آزمایی آفلاین بسته قابل حمل (بدون GitHub)", "verified", f"رسید {cand.receipt_sha256[:12]} تأیید شد"))
                 artifact_path = str(extracted_tar)
+            elif cand is not None and portable_intake.is_portable_mode():
+                raise PermissionError("Direct GitHub staging disabled by host policy")
             elif cand is not None and _release_transport() == "gate":
                 progress.report("worker.download")
                 _verify_live_github_release(cand)
@@ -1162,7 +1174,7 @@ def execute_claimed_job(
                         if resume_run_id != _activation_run_id(job, approval):
                             ok_appr, why_appr = False, "شناسه اجرای بازیابی‌شده با سند تأیید منطبق نیست."
                     else:
-                        if _release_transport() == "gate" or portable_intake.is_portable_mode():
+                        if _release_transport() == "gate" or portable_intake.is_portable_mode() or portable_intake.candidate_uses_portable(cand):
                             _verify_release_source(cand)
                         eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
                         ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
@@ -1432,6 +1444,8 @@ def process_pending_build_requests(*, worker_id: str, min_poll_interval_seconds:
     - Reconciles active ('dispatched', 'queued', 'in_progress') build requests via read-only GitHub API.
     - Never runs inside the web request/GET lifecycle.
     """
+    if portable_intake.is_portable_mode():
+        return []
     processed: list[ReleaseBuildRequest] = []
     just_dispatched_ids: set[int] = set()
     pending_dispatch = list(

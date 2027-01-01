@@ -48,16 +48,18 @@ Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "  RastiSi Portable Release Launcher" -ForegroundColor Cyan
 Write-Host "  Workspace: $Root"
 Write-Host "==========================================" -ForegroundColor Cyan
-Write-Host "1) Full Sync: Fetch main -> Run/Monitor CI -> Download -> Verify -> Resumable Upload -> Candidate Link"
-Write-Host "2) Check server active SHA vs latest GitHub main"
+Write-Host "1) Get latest MAIN and send verified release to website"
+Write-Host "2) Download MAIN only (no server token)"
 Write-Host "3) Upload an existing .rastirelease.zip bundle (resumable)"
-Write-Host "4) Initialize/update profile.json"
+Write-Host "4) Settings (one-time setup)"
+Write-Host "5) Check server active SHA vs latest GitHub main""
 Write-Host "Q) Quit"
 $choice = Read-Host "Select option"
 
 switch ($choice) {
     "1" { & $Python $PyTool --root $Root sync }
-    "2" { & $Python $PyTool --root $Root status }
+    "2" { & $Python $PyTool --root $Root download-main }
+    "5" { & $Python $PyTool --root $Root status }
     "3" {
         $b = Read-Host "Path to .rastirelease.zip"
         & $Python $PyTool --root $Root upload-bundle --bundle $b
