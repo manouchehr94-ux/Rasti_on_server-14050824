@@ -1,0 +1,12 @@
+<dialog class="rs-popup" aria-labelledby="rs-popup-title" data-popup-key="{{ popup.store_id }}-{{ popup.pk }}" data-frequency="{{ popup.frequency }}" data-delay="{{ popup.delay_seconds }}" data-size="{{ popup.size }}" data-radius="{{ popup.radius }}" data-font="{{ popup.font }}" style="--popup-bg:{{ popup.safe_background }};--popup-fg:{{ popup.safe_foreground }};">
+  <button class="rs-popup-close" type="button" aria-label="بستن اطلاعیه" autofocus>×</button>
+  {% if popup.desktop_image_url %}
+  <picture><source media="(max-width:767px)" srcset="{{ popup.mobile_image_url }}"><img class="rs-popup-image" src="{{ popup.desktop_image_url }}" alt="{{ popup.image_alt|default:'اطلاعیه فروشگاه' }}"></picture>
+  {% endif %}
+  <div class="rs-popup-copy">
+    <h2 id="rs-popup-title"{% if not popup.title %} class="rs-popup-sr"{% endif %}>{{ popup.title|default:"اطلاعیه فروشگاه" }}</h2>
+    {% if popup.body %}<p class="rs-popup-body">{{ popup.body }}</p>{% endif %}
+    {% if popup.coupon_code %}<div class="rs-popup-coupon"><code dir="ltr">{{ popup.coupon_code }}</code><button type="button" data-popup-copy>کپی کد</button><span role="status" data-popup-status></span></div>{% endif %}
+    {% if popup.button_label and popup.safe_button_url %}<a class="rs-popup-cta" href="{{ popup.safe_button_url }}">{{ popup.button_label }}</a>{% endif %}
+  </div>
+</dialog>

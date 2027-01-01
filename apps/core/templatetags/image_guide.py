@@ -167,7 +167,7 @@ def image_guide(context, key, input_name="", confirm="", hide_common=""):
         "exts": _EXT_CHECKED.get(spec.key),
         "maxPixels": spec.max_pixels,
         "frames": frames,
-        "contain": spec.key in ("brand_logo", "shop_logo", "footer_badge", "favicon"),
+        "contain": spec.key in ("brand_logo", "shop_logo", "footer_badge", "favicon", "popup_desktop", "popup_mobile"),
         "fallbackPolicy": unified.fallback_policy if unified is not None else "none",
         "validationPolicy": VALIDATION_POLICY,
     }

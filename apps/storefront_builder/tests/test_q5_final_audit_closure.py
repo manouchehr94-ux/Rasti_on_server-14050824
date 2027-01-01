@@ -395,6 +395,11 @@ class Q5FinalAuditSeedSafetyTests(TestCase):
         out1 = seed_mod.main([])
         self.assertEqual(out1["seed_action"], "initialized_fresh_store")
         store = Store.objects.get(slug="arflex-qa")
+        from apps.content.models import FooterSettings
+        footer = FooterSettings.load(store=store)
+        self.assertTrue(footer.is_enabled)
+        footer.description = "Owner edited footer"
+        footer.save()
 
         # Verify Draft-only single_banner has real valid media passing full_clean()
         layout = StorefrontLayout.objects.get(store=store)
@@ -414,6 +419,13 @@ class Q5FinalAuditSeedSafetyTests(TestCase):
         self.assertEqual(out2["seed_action"], "preserved_existing_store")
         snap_a2 = self._snapshot(store)
         self.assertEqual(snap_a1, snap_a2, "Double run mutated existing QA store!")
+        self.assertEqual(FooterSettings.load(store=store).description, "Owner edited footer")
+
+        # Legacy owner QA stores may be missing only this singleton.
+        FooterSettings.objects.filter(store=store).delete()
+        seed_mod.main([])
+        self.assertTrue(FooterSettings.load(store=store).is_enabled)
+        self.assertEqual(self._snapshot(store), snap_a2)
 
         # Scenario B: Existing store with Published + Draft + owner edits must not be overwritten or auto-published
         store.name = "نام سفارشی مالک"

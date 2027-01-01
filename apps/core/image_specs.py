@@ -48,6 +48,20 @@ class ImageSpec:
 
 SPECS: dict[str, ImageSpec] = {s.key: s for s in (
     ImageSpec(
+        "popup_desktop", "تصویر اطلاعیه پاپ‌آپ",
+        "تصویر اختیاری اطلاعیه فروشگاه در دسکتاپ و تبلت.", "1:1", (1000, 1000), (500, 500),
+        max_bytes=HOMEPAGE_MEDIA_MAX_UPLOAD_BYTES, max_enforced=True,
+        crop="تصویر کامل، بدون برش و کشیدگی نمایش داده می‌شود. نسبت مربع صرفاً پیشنهاد است.",
+        renderer=".rs-popup-image{object-fit:contain}", form_names=("image",),
+    ),
+    ImageSpec(
+        "popup_mobile", "تصویر موبایل اطلاعیه پاپ‌آپ",
+        "تصویر جداگانه موبایل؛ در صورت خالی بودن همان تصویر اصلی نمایش داده می‌شود.", "1:1",
+        (680, 680), (340, 340), max_bytes=HOMEPAGE_MEDIA_MAX_UPLOAD_BYTES, max_enforced=True,
+        crop="تصویر کامل، بدون برش و کشیدگی نمایش داده می‌شود. نسبت مربع صرفاً پیشنهاد است.",
+        renderer=".rs-popup-image{object-fit:contain}", form_names=("mobile_image",),
+    ),
+    ImageSpec(
         "product_image", "تصویر کالا (کارت، فهرست و صفحهٔ کالا)",
         "تصویر اصلی و گالریِ کالا؛ همان تصویر در کارتِ کالا، نتایجِ جست‌وجو و صفحهٔ کالا استفاده می‌شود.",
         "1:1", (1200, 1200), (600, 600), max_bytes=PRODUCT_MAX_BYTES, max_enforced=True,

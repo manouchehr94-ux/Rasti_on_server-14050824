@@ -21,6 +21,7 @@ from django.utils.text import slugify
 from apps.catalog.models import IndustryTemplate, Warehouse
 from apps.catalog.services import industry_catalog_service
 from apps.catalog.services.industry_template_service import install_industry_template
+from apps.content.models import FooterSettings
 from apps.core.models import ShopSettings
 from apps.core.services.audit_service import record_audit_event
 from apps.stores.models import Store, StoreDomain, StoreMembership
@@ -156,7 +157,7 @@ def provision_trial_store(*, owner, name: str, industry_template: IndustryTempla
     برمی‌گرداند. مراحل: سقفِ تعدادِ فروشگاه → Store (با platform_code و
     admin_subdomain خودکار) → عضویتِ OWNER فعال → دامنه‌ی آزمایشیِ
     ``{platform_code}.{RASTISI_ADMIN_DOMAIN_SUFFIX}`` (از پیش verified، چون
-    خودِ راستیسی مالکِ DNS این پسوند است — ADR-95) → ShopSettings →
+    خودِ راستیسی مالکِ DNS این پسوند است — ADR-95) → ShopSettings و FooterSettings →
     انبارِ پیش‌فرض → (اختیاری) نصبِ قالبِ صنف → اشتراکِ پیش‌فرض (fail-open
     اگر پلن پیش‌فرض تنظیم نشده باشد، ADR-65) → رخدادِ حسابرسی."""
     name = (name or "").strip()
@@ -177,6 +178,7 @@ def provision_trial_store(*, owner, name: str, industry_template: IndustryTempla
     trial_hostname = f"{store.platform_code}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()}"
 
     ShopSettings.provision_for(store)
+    FooterSettings.provision_for(store)
     Warehouse.objects.get_or_create(
         store=store, code="main", defaults={"name": "انبار اصلی", "is_default": True, "is_active": True},
     )

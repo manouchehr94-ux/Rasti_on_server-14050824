@@ -1228,7 +1228,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
     # ------------------------------------------------------------------
 
-    def test_a03_01_and_a05_03_store_navigation_13_tabs_and_legacy_retirement(self):
+    def test_a03_01_and_a05_03_store_navigation_14_tabs_and_legacy_retirement(self):
 
         v4_url = reverse("dashboard:storefront-builder-r4-v4")
 
@@ -1236,7 +1236,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
 
 
-        # 1. Sidebar "فروشگاه" points to management hub (/admin-portal/collections/), rendering all 13 tabs.
+        # 1. Sidebar "فروشگاه" points to management hub (/admin-portal/collections/), rendering all 14 tabs.
 
         dash_res = self.client_a.get("/admin-portal/")
 
@@ -1282,6 +1282,8 @@ class PR40RepairBatchBackendTests(TestCase):
 
             "homepage",
 
+            "popups",
+
             "menus",
 
             "footer",
@@ -1294,7 +1296,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
 
 
-        # Every one of the 13 Store tabs must return 200 (or safe 302 -> 200) with zero legacy UI.
+        # Every one of the 14 Store tabs must return 200 (or safe 302 -> 200) with zero legacy UI.
 
         for tab in nav.active_section.tabs:
 
@@ -3123,15 +3125,15 @@ class PR40RepairBatchLiveBrowserTests(StaticLiveServerTestCase):
 
 
 
-                # Verify all 13 Store tabs and the new independent media routes in real DOM.
+                # Verify all 14 Store tabs and the new independent media routes in real DOM.
 
-                self.assertEqual(m_page.locator(".admin-section-tablist .admin-section-tab").count(), 13)
+                self.assertEqual(m_page.locator(".admin-section-tablist .admin-section-tab").count(), 14)
                 self.assertEqual(
                     set(m_page.locator(".admin-section-tablist .admin-section-tab").evaluate_all(
                         "(tabs) => tabs.map(tab => tab.dataset.tab)"
                     )),
                     {"appearance", "builder", "templates", "sliders", "section-media", "design-history",
-                     "collections", "content", "journal", "homepage", "menus", "footer", "social"},
+                     "collections", "content", "journal", "homepage", "popups", "menus", "footer", "social"},
                 )
 
 
@@ -3414,4 +3416,61 @@ class PR40RepairBatchLiveBrowserTests(StaticLiveServerTestCase):
 
             finally:
 
+                browser.close()
+
+    def test_popup_simple_authoring_responsive_dismissal_and_frequency(self):
+        """Actual merchant form -> public storefront, without a Studio publish."""
+        from io import BytesIO
+        from pathlib import Path
+        from PIL import Image
+        from playwright.sync_api import sync_playwright
+
+        port = urlparse(self.live_server_url).port
+        admin_base = f"http://{STORE_A_ADMIN_HOST}:{port}"
+        public_base = f"http://{STORE_A_PUBLIC_HOST}:{port}"
+        merchant_cookie = self._session_cookie(self.merchant, STORE_A_ADMIN_HOST)
+        screenshot_dir = os.environ.get("SFB_POPUP_SCREENSHOTS")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                admin_ctx = browser.new_context(viewport={"width":1440, "height":900})
+                admin_ctx.add_cookies([merchant_cookie])
+                page = admin_ctx.new_page()
+                page.goto(f"{admin_base}/admin-portal/popups/add/", wait_until="networkidle")
+                self.assertIsNone(page.locator("#popup-advanced").get_attribute("open"))
+                page.locator("#id_body").fill("یلدا مبارک\nکد تخفیف یلدایی YALDA1405")
+                image = BytesIO()
+                Image.new("RGB",(800,400),"#982345").save(image,"PNG")
+                page.locator("#id_image").set_input_files({"name":"yalda.png", "mimeType":"image/png", "buffer":image.getvalue()})
+                self.assertTrue(page.locator("#popup-preview img").is_visible())
+                page.locator('[data-popup-device="mobile"]').click()
+                self.assertTrue(page.locator("#popup-preview img").is_visible())
+                if screenshot_dir:
+                    Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(screenshot_dir) / "01-popup-admin.png"), full_page=True)
+                page.locator('#popup-form button[type="submit"]').click()
+                page.wait_for_url("**/admin-portal/popups/")
+                admin_ctx.close()
+                for width, height in ((1440,900),(768,1024),(360,740)):
+                    ctx = browser.new_context(viewport={"width":width,"height":height})
+                    customer = ctx.new_page()
+                    customer.goto(public_base, wait_until="domcontentloaded")
+                    dialog = customer.locator("dialog[data-popup-key]")
+                    dialog.wait_for(state="visible", timeout=10000)
+                    self.assertIn("YALDA1405", dialog.inner_text())
+                    box = dialog.bounding_box()
+                    self.assertLessEqual(box["width"], width)
+                    self.assertLessEqual(box["height"], height)
+                    self.assertEqual(dialog.locator("img").evaluate("(el) => getComputedStyle(el).objectFit"), "contain")
+                    if screenshot_dir:
+                        customer.screenshot(path=str(Path(screenshot_dir)/f"02-popup-{width}.png"))
+                    customer.keyboard.press("Escape")
+                    self.assertFalse(dialog.is_visible())
+                    customer.reload(wait_until="domcontentloaded")
+                    customer.wait_for_timeout(1450)
+                    self.assertFalse(dialog.is_visible())
+                    customer.goto(public_base + "/cart/", wait_until="domcontentloaded")
+                    self.assertEqual(customer.locator("dialog[data-popup-key]").count(), 0)
+                    ctx.close()
+            finally:
                 browser.close()

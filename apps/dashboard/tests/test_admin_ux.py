@@ -82,7 +82,12 @@ class EmptyStateTests(TestCase):
 
     def test_social_links_empty(self):
         resp = self.client.get(reverse("dashboard:social-link-list"))
-        self.assertContains(resp, "empty-state")
+        for platform, _ in SocialLink.Platform.choices:
+            if platform != "custom":
+                self.assertContains(resp, f'name="url_{platform}"')
+                self.assertContains(resp, f'name="location_{platform}"')
+        self.assertNotContains(resp, "ایجاد اولین لینک")
+        self.assertFalse(SocialLink.objects.filter(store=_akhlaghi()).exists())
 
     def test_menus_empty(self):
         resp = self.client.get(reverse("dashboard:menu-list"))

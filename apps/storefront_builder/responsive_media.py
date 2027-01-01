@@ -46,6 +46,7 @@ VALIDATION_POLICY = {
 DUAL_SLOTS: dict[str, tuple[str, str]] = {
     "hero": ("hero_desktop", "hero_mobile"),
     "banner": ("banner_desktop", "banner_mobile"),
+    "popup": ("popup_desktop", "popup_mobile"),
 }
 
 #: Peer slot mapping for cross-device fallback compatibility evaluation
@@ -54,6 +55,8 @@ PEER_SLOT: dict[str, str] = {
     "hero_mobile": "hero_desktop",
     "banner_desktop": "banner_mobile",
     "banner_mobile": "banner_desktop",
+    "popup_desktop": "popup_mobile",
+    "popup_mobile": "popup_desktop",
 }
 
 
@@ -261,7 +264,7 @@ def resolve_responsive_media_spec(
     is_approx = False
     geometry_type = "fixed"
     source = "static_spec"
-    rendering_policy = "contain" if slot_key in ("brand_logo", "shop_logo", "footer_badge", "favicon", "product_image") else "cover"
+    rendering_policy = "contain" if slot_key in ("brand_logo", "shop_logo", "footer_badge", "favicon", "product_image", "popup_desktop", "popup_mobile") else "cover"
 
     if placed is not None:
         rec_w, rec_h = int(placed["rec"][0]), int(placed["rec"][1])

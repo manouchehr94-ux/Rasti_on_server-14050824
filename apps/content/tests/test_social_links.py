@@ -556,3 +556,111 @@ class SocialLinkIconCoherenceTests(TestCase):
         self.client.login(username="staff_icon", password="p!")
         response = self.client.get(reverse("dashboard:social-link-add"))
         self.assertNotContains(response, 'name="icon_name"')
+
+
+class SimpleSocialSetupTests(TestCase):
+    def setUp(self):
+        from django.conf import settings
+        from django.test import Client
+        self.store = _akhlaghi()
+        self.store.admin_subdomain = "social-qa"
+        self.store.save(update_fields=["admin_subdomain"])
+        self.host = f"social-qa.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        self.owner = User.objects.create_user(username="social-owner", password="pass!")
+        _grant_akhlaghi_membership(self.owner)
+        self.client = Client(HTTP_HOST=self.host)
+        self.client.force_login(self.owner)
+        self.url = reverse("dashboard:social-link-list")
+
+    def get_form(self):
+        page = self.client.get(self.url)
+        self.assertEqual(page.status_code, 200)
+        data = {"revision": page.context["revision"]}
+        for row in page.context["rows"]:
+            data[f'url_{row["key"]}'] = row["url"]
+            data[f'location_{row["key"]}'] = row["location"]
+        return data
+
+    def test_ready_rows_and_one_save_no_empty_rows(self):
+        data = self.get_form()
+        self.assertEqual(len([k for k in data if k.startswith("url_")]), 8)
+        self.assertFalse(SocialLink.objects.filter(store=self.store).exists())
+        data.update(url_instagram="https://instagram.com/myshop", location_instagram="both",
+                    url_whatsapp="https://wa.me/989121234567", location_whatsapp="header")
+        self.assertEqual(self.client.post(self.url, data).status_code, 302)
+        self.assertEqual(SocialLink.objects.filter(store=self.store).count(), 2)
+        instagram = SocialLink.objects.get(store=self.store, platform="instagram")
+        self.assertEqual(instagram.title, "اینستاگرام")
+        self.assertTrue(instagram.show_in_header and instagram.show_in_footer and instagram.is_active)
+        whatsapp = SocialLink.objects.get(store=self.store, platform="whatsapp")
+        self.assertTrue(whatsapp.show_in_header)
+        self.assertFalse(whatsapp.show_in_footer)
+        fresh = self.get_form()
+        self.assertEqual(fresh["url_instagram"], instagram.url)
+        self.assertEqual(fresh["location_instagram"], "both")
+        self.assertEqual(self.client.post(self.url, fresh).status_code, 302)
+        self.assertEqual(SocialLink.objects.filter(store=self.store).count(), 2)
+        instagram.refresh_from_db()
+        self.assertEqual(instagram.url, fresh["url_instagram"])
+        fresh = self.get_form()
+        fresh["url_instagram"] = ""
+        self.assertEqual(self.client.post(self.url, fresh).status_code, 302)
+        self.assertFalse(SocialLink.objects.filter(pk=instagram.pk).exists())
+        self.assertEqual(self.get_form()["url_instagram"], "")
+
+    def test_preserve_other_accounts_metadata_and_tenant(self):
+        other = Store.objects.create(name="Other", slug="social-other", admin_subdomain="social-other")
+        foreign = SocialLink.objects.create(store=other, platform="instagram", title="Other", url="https://instagram.com/other")
+        primary = SocialLink.objects.create(store=self.store, platform="instagram", title="Existing title", url="https://instagram.com/a", display_order=5)
+        extra = SocialLink.objects.create(store=self.store, platform="instagram", title="Second", url="https://instagram.com/b", display_order=6)
+        custom = SocialLink.objects.create(store=self.store, platform="custom", title="Custom", url="https://example.com", icon_name="telegram")
+        data = self.get_form()
+        data.update(url_instagram="https://instagram.com/new", location_instagram="hidden", store=other.pk)
+        self.assertEqual(self.client.post(self.url, data).status_code, 302)
+        primary.refresh_from_db()
+        self.assertEqual((primary.title, primary.display_order, primary.url, primary.is_active),
+                         ("Existing title", 5, "https://instagram.com/new", False))
+        for obj, original in ((extra, "https://instagram.com/b"), (custom, "https://example.com"), (foreign, "https://instagram.com/other")):
+            obj.refresh_from_db()
+            self.assertEqual(obj.url, original)
+        self.assertEqual(self.get_form()["location_instagram"], "hidden")
+
+    def test_invalid_or_partial_post_is_atomic_and_values_retained(self):
+        existing = SocialLink.objects.create(store=self.store, platform="telegram", title="T", url="https://t.me/old")
+        data = self.get_form()
+        data.update(url_instagram="javascript:alert(1)", url_telegram="https://t.me/new")
+        response = self.client.post(self.url, data)
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, 'aria-invalid="true"', status_code=400)
+        self.assertContains(response, "https://t.me/new", status_code=400)
+        existing.refresh_from_db()
+        self.assertEqual(existing.url, "https://t.me/old")
+        self.assertFalse(SocialLink.objects.filter(store=self.store, platform="instagram").exists())
+        data = self.get_form()
+        del data["url_telegram"]
+        data["url_instagram"] = "https://instagram.com/new"
+        self.assertEqual(self.client.post(self.url, data).status_code, 400)
+        self.assertFalse(SocialLink.objects.filter(store=self.store, platform="instagram").exists())
+
+    def test_stale_form_and_invalid_location_rejected(self):
+        data = self.get_form()
+        link = SocialLink.objects.create(store=self.store, platform="instagram", title="IG", url="https://instagram.com/other-tab")
+        data["url_instagram"] = "https://instagram.com/old-tab"
+        self.assertEqual(self.client.post(self.url, data).status_code, 409)
+        link.refresh_from_db()
+        self.assertEqual(link.url, "https://instagram.com/other-tab")
+        data = self.get_form()
+        data["location_instagram"] = "invalid"
+        self.assertEqual(self.client.post(self.url, data).status_code, 400)
+
+    def test_storefront_projection_ignores_legacy_blank_and_honors_location(self):
+        from apps.core.context_processors import shop_settings
+        SocialLink.objects.create(store=self.store, platform="instagram", title="Blank", url="", show_in_footer=True, show_in_header=True)
+        SocialLink.objects.create(store=self.store, platform="telegram", title="Header", url="https://t.me/header", show_in_footer=False, show_in_header=True)
+        SocialLink.objects.create(store=self.store, platform="youtube", title="Both", url="https://youtube.com/both", show_in_footer=True, show_in_header=True)
+        # Real request carries all middleware-resolved state.
+        page = self.client.get(self.url)
+        request = page.wsgi_request
+        context = shop_settings(request)
+        self.assertEqual({x.title for x in context["SOCIAL_LINKS_HEADER"]}, {"Header", "Both"})
+        self.assertEqual({x.title for x in context["SOCIAL_LINKS_FOOTER"]}, {"Both"})

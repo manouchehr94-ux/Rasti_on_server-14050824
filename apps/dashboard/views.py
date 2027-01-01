@@ -5724,12 +5724,43 @@ from apps.content.models import SocialLink
 
 @staff_required
 @permission_required(CONTENT_MANAGE)
+@require_http_methods(["GET", "POST"])
 def social_link_list(request):
+    from apps.dashboard import social_link_setup as setup
+    from apps.stores.models import Store
+
     store = _resolve_dashboard_store(request)
-    links = SocialLink.objects.filter(store=store).order_by("display_order", "id")
+    status = 200
+    if request.method == "POST":
+        with transaction.atomic():
+            # Serialize simple setup saves even when there are no existing links.
+            Store.objects.select_for_update().get(pk=store.pk)
+            links = list(SocialLink.objects.select_for_update().filter(store=store).order_by("display_order", "id"))
+            rows, extras = setup.prepare_rows(links)
+            revision = setup.make_revision(store, links)
+            if not setup.revision_matches(store, links, request.POST.get("revision", "")):
+                messages.error(request, "لینک‌ها تغییر کرده‌اند. اطلاعات فعلی را بررسی و دوباره ذخیره کنید.")
+                status = 409
+            else:
+                changes = setup.validate_rows(store, rows, request.POST)
+                if any(row.get("error") for row in rows):
+                    status = 400
+                else:
+                    for action, link in changes:
+                        if action == "delete":
+                            link.delete()
+                        else:
+                            link.save()
+                    messages.success(request, "شبکه‌های اجتماعی ذخیره شدند.")
+                    return redirect("dashboard:social-link-list")
+    else:
+        links = list(SocialLink.objects.filter(store=store).order_by("display_order", "id"))
+        rows, extras = setup.prepare_rows(links)
+        revision = setup.make_revision(store, links)
     return render(request, "dashboard/social_links.html", {
-        "links": links, "active_page": "social_links",
-    })
+        "links": links, "rows": rows, "extras": extras, "locations": setup.LOCATIONS,
+        "revision": revision, "active_page": "social_links",
+    }, status=status)
 
 
 @staff_required
@@ -6031,7 +6062,7 @@ def menu_item_toggle(request, pk):
 
 # ---------------------------------------------------------------- تنظیمات فوتر
 
-from apps.content.models import FooterSettings, FooterTrustBadge, FooterPaymentLogo
+from apps.content.models import FooterSettings, FooterSettingsNotProvisionedError, FooterTrustBadge, FooterPaymentLogo
 
 
 def _resolve_dashboard_store(request):
@@ -6057,34 +6088,40 @@ def _studio_footer_newsletter_flag(store):
 @staff_required
 @permission_required(CONTENT_MANAGE)
 def footer_settings_page(request):
-    fs = FooterSettings.load(store=request.store)
-    studio_newsletter = _studio_footer_newsletter_flag(request.store)
+    store = _resolve_dashboard_store(request)
+    try:
+        fs = FooterSettings.load(store=store)
+    except FooterSettingsNotProvisionedError:
+        # Legacy stores may predate explicit provisioning. A read must not
+        # create database rows; display model defaults until a valid save.
+        fs = FooterSettings(store=store)
+    studio_newsletter = _studio_footer_newsletter_flag(store)
     field_errors = {}
 
     if request.method == "POST":
-        fs.is_enabled = request.POST.get("is_enabled") == "on"
-        fs.show_branding = request.POST.get("show_branding") == "on"
-        fs.show_logo = request.POST.get("show_logo") == "on"
-        fs.description = request.POST.get("description", "").strip()
-        fs.show_contact = request.POST.get("show_contact") == "on"
-        fs.address = request.POST.get("address", "").strip()
-        fs.phone = request.POST.get("phone", "").strip()
-        fs.secondary_phone = request.POST.get("secondary_phone", "").strip()
-        fs.email = request.POST.get("email", "").strip()
-        fs.working_hours = request.POST.get("working_hours", "").strip()
-        fs.show_map_link = request.POST.get("show_map_link") == "on"
-        fs.show_navigation = request.POST.get("show_navigation") == "on"
-        fs.show_social_links = request.POST.get("show_social_links") == "on"
-        fs.show_newsletter = request.POST.get("show_newsletter") == "on"
-        fs.newsletter_title = request.POST.get("newsletter_title", "").strip()
-        fs.newsletter_description = request.POST.get("newsletter_description", "").strip()
-        fs.show_trust_badges = request.POST.get("show_trust_badges") == "on"
-        fs.show_payment_logos = request.POST.get("show_payment_logos") == "on"
-        fs.copyright_text = request.POST.get("copyright_text", "").strip()
+        boolean_fields = (
+            "is_enabled", "show_branding", "show_logo", "show_contact",
+            "show_map_link", "show_navigation", "show_social_links",
+            "show_newsletter", "show_trust_badges", "show_payment_logos",
+        )
+        text_fields = (
+            "description", "address", "phone", "secondary_phone", "email",
+            "working_hours", "newsletter_title", "newsletter_description",
+            "copyright_text",
+        )
+        for field in boolean_fields:
+            setattr(fs, field, request.POST.get(field) == "on")
+        for field in text_fields:
+            setattr(fs, field, request.POST.get(field, "").strip())
 
         try:
-            fs.full_clean()
-            fs.save()
+            # The Store one-to-one uniqueness is enforced by update_or_create
+            # and the DB, including a concurrent first save/provision.
+            fs.full_clean(validate_unique=fs.pk is not None)
+            FooterSettings.objects.update_or_create(
+                store=store,
+                defaults={field: getattr(fs, field) for field in boolean_fields + text_fields},
+            )
             messages.success(request, "تنظیمات فوتر ذخیره شد")
             return redirect("dashboard:footer-settings")
         except ValidationError as exc:

@@ -38,7 +38,7 @@ EXPECTED_TABS = {
     "marketing": ["کمپین‌ها", "مناسبت‌ها و هدیه‌ها", "کدهای تخفیف"],
     "store": ["ظاهر و طراحی", "ساختار صفحه‌ها", "قالب‌های آماده", "مدیریت اسلایدرها", "رسانه‌های بخش‌ها",
               "تاریخچه نسخه‌های طراحی", "کالکشن‌ها", "محتوا", "مجله",
-              "رسانه‌های مشترک فروشگاه", "منوها", "فوتر", "شبکه‌های اجتماعی"],
+              "رسانه‌های مشترک فروشگاه", "اطلاعیه‌های پاپ‌آپ", "منوها", "فوتر", "شبکه‌های اجتماعی"],
     "reports": ["گزارش‌های حرفه‌ای", "گزارش رخدادها"],
     # one category bar; sub-screens (مالیات، درگاه‌ها، ورود/خروج اطلاعات، اعضا/اشتراک…) are Level-3 children of these
     "settings": ["اطلاعات فروشگاه", "دامنه و آدرس", "مالی و پرداخت", "ارسال و تحویل", "پیام‌رسانی",
@@ -145,6 +145,8 @@ class NavigationMapTests(SimpleTestCase):
             "storefront-builder-media-hub": ("store", "section-media"),
             "collection-products": ("store", "collections"),
             "banner-list": ("store", "homepage"),
+            "popup-add": ("store", "popups"),
+            "popup-edit": ("store", "popups"),
             "menu-item-list": ("store", "menus"),
             "footer-trust-badge-list": ("store", "footer"),
             "report-body": ("reports", "reports"),
@@ -234,6 +236,9 @@ class NavigationPermissionFilteringTests(SimpleTestCase):
         items = navigation.build_palette({"can_view_products": True})
         self.assertIn("همه کالاها", [i.title for i in items])
         self.assertNotIn("دسته‌بندی‌ها", [i.title for i in items])
+        self.assertNotIn("اطلاعیه‌های پاپ‌آپ", [i.title for i in items])
+        items = navigation.build_palette({"can_manage_content": True})
+        self.assertIn("اطلاعیه‌های پاپ‌آپ", [i.title for i in items])
 
     def test_palette_paths_use_the_new_section_labels(self):
         items = {i.title: i.path for i in navigation.build_palette(_all_flags())}

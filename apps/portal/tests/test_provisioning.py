@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
 from apps.catalog.models import IndustryTemplate, StoreIndustryInstallation, Warehouse
+from apps.content.models import FooterSettings
 from apps.core.models import AuditLogEntry, ShopSettings
 from apps.portal.services import provisioning_service
 from apps.stores.models import Store, StoreDomain, StoreMembership
@@ -42,6 +43,8 @@ class ProvisionTrialStoreTests(TestCase):
     def test_provisions_shop_settings_and_default_warehouse(self):
         store = provisioning_service.provision_trial_store(owner=self.owner, name="Novin Shop")
         self.assertTrue(ShopSettings.objects.filter(store=store).exists())
+        self.assertEqual(FooterSettings.objects.filter(store=store).count(), 1)
+        self.assertTrue(FooterSettings.load(store=store).is_enabled)
         self.assertTrue(Warehouse.objects.filter(store=store, is_default=True).exists())
 
     def test_records_audit_event(self):
