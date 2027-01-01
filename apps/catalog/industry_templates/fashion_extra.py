@@ -36,7 +36,7 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": group, "required": required, "filterable": filterable}
             for cat in ("watches-mens", "watches-womens", "watches-smart", "watches-kids")
             for attr, group, required, filterable in [
-                ("watch-brand", "عمومی", True, True),
+                ("watch-brand", "عمومی", False, True),
                 ("watch-movement", "مشخصات فنی", False, True),
                 ("watch-case-material", "مشخصات فنی", False, True),
                 ("watch-strap-material", "مشخصات فنی", False, False),
@@ -79,11 +79,11 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": "مشخصات", "required": required, "filterable": filterable}
             for cat in ("eyewear-sunglasses", "eyewear-optical")
             for attr, required, filterable in [
-                ("eyewear-brand", True, True), ("frame-material", False, True), ("frame-shape", False, True),
+                ("eyewear-brand", False, True), ("frame-material", False, True), ("frame-shape", False, True),
                 ("lens-type", False, False), ("uv-protection", False, False), ("eyewear-gender", False, True),
             ]
         ] + [
-            {"category": "eyewear-lenses", "attribute": "eyewear-brand", "group": "مشخصات", "required": True},
+            {"category": "eyewear-lenses", "attribute": "eyewear-brand", "group": "مشخصات"},
             {"category": "eyewear-accessories", "attribute": "eyewear-brand", "group": "مشخصات"},
         ],
         "recommended_options": [
@@ -117,16 +117,16 @@ INDUSTRY_TEMPLATES = [
              "is_variant_axis": True, "values": ["کابین", "متوسط", "بزرگ"]},
         ],
         "mappings": [
-            {"category": "bags-handbags", "attribute": "bag-brand", "group": "عمومی", "required": True,
+            {"category": "bags-handbags", "attribute": "bag-brand", "group": "عمومی",
              "filterable": True},
             {"category": "bags-handbags", "attribute": "bag-material", "group": "عمومی", "filterable": True},
             {"category": "bags-handbags", "attribute": "bag-closure", "group": "عمومی"},
-            {"category": "bags-backpacks", "attribute": "bag-brand", "group": "عمومی", "required": True,
+            {"category": "bags-backpacks", "attribute": "bag-brand", "group": "عمومی",
              "filterable": True},
             {"category": "bags-backpacks", "attribute": "bag-material", "group": "عمومی", "filterable": True},
             {"category": "bags-backpacks", "attribute": "bag-capacity", "group": "ابعاد"},
             {"category": "bags-backpacks", "attribute": "waterproof", "group": "ابعاد"},
-            {"category": "bags-luggage", "attribute": "bag-brand", "group": "عمومی", "required": True,
+            {"category": "bags-luggage", "attribute": "bag-brand", "group": "عمومی",
              "filterable": True},
             {"category": "bags-luggage", "attribute": "luggage-hardness", "group": "مشخصات", "filterable": True},
             {"category": "bags-luggage", "attribute": "bag-capacity", "group": "ابعاد"},

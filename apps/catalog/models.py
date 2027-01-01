@@ -1158,6 +1158,25 @@ class Attribute(TimeStampedModel):
         return self.label
 
     @property
+    def is_product_brand(self):
+        """Standalone legacy brand specifications must not require a second brand."""
+        from apps.core.utils import normalization_key
+
+        # Exact standalone labels/codes only; e.g. compatible-brand and
+        # brand-publisher are distinct specifications, not the product brand.
+        return (
+            normalization_key(self.label) in {"برند", "برند سازنده", "brand"}
+            or normalization_key(self.code) in {
+                "brand", "appliance-brand", "auto-part-brand", "baby-brand",
+                "bag-brand", "computer-brand", "electrical-brand", "eyewear-brand",
+                "food-brand", "haircare-brand", "health-brand", "hvac-brand",
+                "instrument-brand", "kitchen-brand", "makeup-brand", "mobile-brand",
+                "moto-part-brand", "perfume-brand", "pet-brand", "skincare-brand",
+                "sport-brand", "textile-brand", "tool-brand", "toy-brand", "watch-brand",
+            }
+        )
+
+    @property
     def is_choice_type(self):
         return self.data_type in self.CHOICE_DATA_TYPES
 
@@ -1937,6 +1956,13 @@ class CategoryAttributeSchema(TimeStampedModel):
 
         if self.attribute_id and self.category_id and self.attribute.store_id != self.category.store_id:
             raise ValidationError({"attribute": "این ویژگی متعلق به فروشگاه دیگری است."})
+
+    @property
+    def effective_is_required(self):
+        # Product.brand is optional. Older installed industry mappings may
+        # still mark a separate brand attribute required; retain their data
+        # and treat only that redundant requirement as optional at runtime.
+        return self.is_required and not self.attribute.is_product_brand
 
     @property
     def is_filterable(self):

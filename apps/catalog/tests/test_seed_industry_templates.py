@@ -1,10 +1,10 @@
 from io import StringIO
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from apps.catalog.models import (
-    Category,
+    Attribute, Category,
     IndustryTemplate,
     IndustryTemplateAttribute,
     IndustryTemplateAttributeValue,
@@ -22,6 +22,22 @@ from apps.stores.models import Store
 
 def _run_seed():
     call_command("seed_industry_templates", stdout=StringIO())
+
+
+class OptionalBrandRegistryTests(SimpleTestCase):
+    def test_factory_industry_templates_never_require_standalone_brand(self):
+        for template in INDUSTRY_TEMPLATES:
+            brand_codes = {
+                attribute["code"] for attribute in template.get("attributes", [])
+                if attribute["label"] in {"برند", "برند سازنده", "Brand"}
+            }
+            for code in brand_codes:
+                # Stable factory code still identifies the brand if the merchant renames its label.
+                self.assertTrue(Attribute(code=code, label="نام سفارشی").is_product_brand)
+            for mapping in template.get("mappings", []):
+                if mapping["attribute"] in brand_codes:
+                    with self.subTest(industry=template["slug"], category=mapping["category"]):
+                        self.assertFalse(mapping.get("required", False))
 
 
 class SeedIndustryTemplatesCommandTests(TestCase):

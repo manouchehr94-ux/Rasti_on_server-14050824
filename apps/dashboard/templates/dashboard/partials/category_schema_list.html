@@ -10,9 +10,13 @@
         <td>{{ entry.attribute.label }}</td>
         <td>{{ entry.group|default:"—" }}</td>
         <td>
+          {% if entry.attribute.is_product_brand %}
+          <span>اختیاری</span>
+          {% else %}
           <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:category-schema-toggle-required' category.pk entry.pk %}" hx-target="#categorySchemaList" hx-swap="outerHTML">
-            {% if entry.is_required %}<img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> الزامی{% else %}اختیاری{% endif %}
+            {% if entry.effective_is_required %}<img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> الزامی{% else %}اختیاری{% endif %}
           </button>
+          {% endif %}
         </td>
         <td>{% if entry.is_inherited_by_children %}بله{% else %}خیر{% endif %}</td>
         <td>

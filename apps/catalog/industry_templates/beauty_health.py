@@ -62,11 +62,11 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": "مشخصات", "required": required, "filterable": filterable}
             for cat in ("skincare-cleansers", "skincare-moisturizers", "skincare-serums", "skincare-masks")
             for attr, required, filterable in [
-                ("skincare-brand", True, True), ("skin-type", False, True), ("skincare-concern", False, True),
+                ("skincare-brand", False, True), ("skin-type", False, True), ("skincare-concern", False, True),
                 ("fragrance-free", False, False), ("dermatologist-tested", False, False),
             ]
         ] + [
-            {"category": "skincare-suncare", "attribute": "skincare-brand", "group": "مشخصات", "required": True,
+            {"category": "skincare-suncare", "attribute": "skincare-brand", "group": "مشخصات",
              "filterable": True},
             {"category": "skincare-suncare", "attribute": "spf-level", "group": "مشخصات", "required": True,
              "filterable": True},
@@ -102,11 +102,11 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": "مشخصات", "required": required, "filterable": filterable}
             for cat in ("haircare-shampoo", "haircare-conditioner", "haircare-styling", "haircare-treatments")
             for attr, required, filterable in [
-                ("haircare-brand", True, True), ("hair-type", False, True), ("sulfate-free", False, True),
+                ("haircare-brand", False, True), ("hair-type", False, True), ("sulfate-free", False, True),
                 ("silicone-free", False, False), ("haircare-scent", False, False),
             ]
         ] + [
-            {"category": "haircare-tools", "attribute": "haircare-brand", "group": "مشخصات", "required": True,
+            {"category": "haircare-tools", "attribute": "haircare-brand", "group": "مشخصات",
              "filterable": True},
         ],
         "recommended_options": [
@@ -141,7 +141,7 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": "مشخصات", "required": required, "filterable": filterable}
             for cat in ("makeup-face", "makeup-eyes", "makeup-lips", "makeup-nails")
             for attr, required, filterable in [
-                ("makeup-brand", True, True), ("makeup-finish", False, True), ("makeup-coverage", False, False),
+                ("makeup-brand", False, True), ("makeup-finish", False, True), ("makeup-coverage", False, False),
                 ("cruelty-free", False, True), ("waterproof-makeup", False, False),
             ]
         ] + [

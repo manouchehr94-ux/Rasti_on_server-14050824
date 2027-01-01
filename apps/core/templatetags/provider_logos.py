@@ -17,7 +17,7 @@ BRAND_CODES = {
 
 
 @register.simple_tag
-def provider_logo(kind, code):
+def provider_logo(kind, code, inline_style=True):
     """Decorative logo next to an existing text label, or blank for generic methods.
 
     Use local PNG files; no remote requests, merchant-controlled paths, or
@@ -28,11 +28,16 @@ def provider_logo(kind, code):
         return ""
     if code not in BRAND_CODES.get(kind, ()):
         return ""
+    # The platform admin shell intentionally disallows inline styles; it
+    # supplies the equivalent rule in its shared stylesheet.
+    styling = format_html(
+        ' style="{}"',
+        'width:58px;height:38px;max-width:100%;object-fit:contain;'
+        'box-sizing:border-box;padding:3px;background:#fff;border-radius:7px;'
+        'display:inline-block;vertical-align:middle;flex:0 0 auto;',
+    ) if inline_style else ""
     return format_html(
         '<img class="rs-provider-logo" data-provider-brand="{}" src="{}" '
-        'alt="" aria-hidden="true" width="58" height="38" decoding="async" '
-        'style="width:58px;height:38px;max-width:100%;object-fit:contain;'
-        'box-sizing:border-box;padding:3px;background:#fff;border-radius:7px;'
-        'display:inline-block;vertical-align:middle;flex:0 0 auto;">',
-        code, static(f"rastisi/provider-logos/{code}.png"),
+        'alt="" aria-hidden="true" width="58" height="38" decoding="async"{}>',
+        code, static(f"rastisi/provider-logos/{code}.png"), styling,
     )

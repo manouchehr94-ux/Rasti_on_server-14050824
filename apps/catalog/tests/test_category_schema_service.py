@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from apps.catalog.models import Attribute, Category, Product, ProductAttributeValue, Vendor
+from apps.catalog.models import Attribute, Category, CategoryAttributeSchema, Product, ProductAttributeValue, Vendor
 from apps.catalog.services.attribute_service import create_attribute
 from apps.catalog.services.category_schema_service import (
     CategorySchemaError,
@@ -67,6 +67,33 @@ class AddCategoryAttributeTests(CategorySchemaTestCase):
 
 
 class ResolveCategorySchemaTests(CategorySchemaTestCase):
+    def test_legacy_brand_requirement_is_optional_direct_and_inherited(self):
+        brand = create_attribute(self.store, label="برند", code="hvac-brand")
+        mapping = CategoryAttributeSchema.objects.create(
+            category=self.clothing, attribute=brand, is_required=True,
+            is_filterable_override=True,
+        )
+        for category in (self.clothing, self.tshirts):
+            with self.subTest(category=category):
+                entry = resolve_category_schema(category)[0]
+                self.assertFalse(entry.is_required)
+                self.assertTrue(entry.is_filterable)
+        mapping.refresh_from_db()
+        self.assertTrue(mapping.is_required)  # no backfill or merchant data rewrite
+
+    def test_brand_requirement_cannot_be_reintroduced(self):
+        brand = create_attribute(self.store, label="Brand", code="custom-brand-name")
+        mapping = add_category_attribute(self.clothing, brand, is_required=True)
+        self.assertFalse(mapping.is_required)
+        update_category_attribute(mapping, is_required=True)
+        mapping.refresh_from_db()
+        self.assertFalse(mapping.is_required)
+
+    def test_distinct_brand_related_specification_is_not_exempted(self):
+        compatibility = create_attribute(self.store, label="برند سازگار", code="compatible-brand")
+        add_category_attribute(self.clothing, compatibility, is_required=True)
+        self.assertTrue(resolve_category_schema(self.tshirts)[0].is_required)
+
     def test_direct_only(self):
         add_category_attribute(self.tshirts, self.fit)
         resolved = resolve_category_schema(self.tshirts)

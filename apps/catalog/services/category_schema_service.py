@@ -82,7 +82,7 @@ def resolve_category_schema(category: Category | None) -> list[ResolvedSchemaEnt
                 group=entry.group,
                 group_order=entry.group_order,
                 display_order=entry.display_order,
-                is_required=entry.is_required,
+                is_required=entry.effective_is_required,
                 is_filterable=entry.is_filterable,
                 is_comparable=entry.is_comparable,
                 is_searchable=entry.is_searchable,
@@ -103,6 +103,8 @@ def add_category_attribute(category: Category, attribute, **fields) -> CategoryA
     if CategoryAttributeSchema.objects.filter(category=category, attribute=attribute).exists():
         raise CategorySchemaError(f"ویژگی «{attribute.label}» قبلاً به این دسته‌بندی اضافه شده است.")
 
+    if attribute.is_product_brand:
+        fields["is_required"] = False
     fields.setdefault("display_order", CategoryAttributeSchema.objects.filter(category=category).count())
     entry = CategoryAttributeSchema(category=category, attribute=attribute, **fields)
     try:
@@ -115,6 +117,8 @@ def add_category_attribute(category: Category, attribute, **fields) -> CategoryA
 
 @transaction.atomic
 def update_category_attribute(entry: CategoryAttributeSchema, **fields) -> CategoryAttributeSchema:
+    if "is_required" in fields and entry.attribute.is_product_brand:
+        fields["is_required"] = False
     for key, value in fields.items():
         setattr(entry, key, value)
     try:

@@ -56,6 +56,12 @@ class ProviderLogoTests(SimpleTestCase):
         self.assertIn('object-fit:contain', html)
         self.assertNotIn("https://", html)
 
+    def test_platform_admin_logo_uses_stylesheet_not_inline_style(self):
+        html = Template('{% load provider_logos %}{% provider_logo "payment" "zibal" False %}').render(Context())
+        self.assertIn('data-provider-brand="zibal"', html)
+        self.assertIn('class="rs-provider-logo"', html)
+        self.assertNotIn(' style=', html)
+
     def test_live_composition_checkout_uses_brand_without_affecting_choice(self):
         for kind, code, row_field, node_kind, control in (
             ("shipping", "tipax", "method", "checkout_shipping", "ship"),
