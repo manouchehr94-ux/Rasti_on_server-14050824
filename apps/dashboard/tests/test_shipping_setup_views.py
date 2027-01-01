@@ -88,6 +88,14 @@ class ShippingSetupPageTests(ShippingSetupTestCase):
         for entry in DEFAULT_SHIPPING_METHODS:
             self.assertContains(response, entry["name"])
 
+    def test_brand_images_appear_on_setup_and_advanced_list(self):
+        for name in ("dashboard:shipping-setup", "dashboard:shipping-method-list"):
+            response = self.client.get(reverse(name))
+            for slug in ("post", "tipax", "chapar", "mahex", "snappbox", "alopeyk"):
+                self.assertContains(response, f'data-provider-brand="{slug}"')
+            for slug in ("pickup", "motor-courier", "cargo", "other"):
+                self.assertNotContains(response, f'data-provider-brand="{slug}"')
+
     def test_visiting_page_is_idempotent_seed_trigger(self):
         self.client.get(reverse("dashboard:shipping-setup"))
         first_count = ShippingMethod.objects.filter(store=self.store).count()

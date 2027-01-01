@@ -1,5 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
-{% load persian %}
+{% load persian provider_logos %}
 {% block title %}درگاه‌های پرداختِ پلتفرم | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead">
@@ -50,7 +50,7 @@
 <section class="pa-card" id="gw-{{ state.code }}">
   <details class="pa-gw" data-gw-details{% if state.enabled or state.is_default %} open{% endif %}>
   <summary class="pa-cardhead">
-    <h3>{{ state.label }} <span class="pa-ltr pa-help">({{ state.code }})</span></h3>
+    <h3>{% provider_logo "payment" state.code %} {{ state.label }} <span class="pa-ltr pa-help">({{ state.code }})</span></h3>
     <div class="pa-row">
       <span class="pa-badge pa-{{ state.tone }}" data-status="{{ state.status }}">{{ state.status_label }}</span>
       {% if state.is_default %}<span class="pa-badge pa-info">پیش‌فرض</span>{% endif %}

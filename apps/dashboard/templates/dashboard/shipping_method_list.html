@@ -1,4 +1,5 @@
 {% extends "dashboard/base_admin.html" %}
+{% load provider_logos %}
 {% block title %}روش‌های ارسال | پنل مدیریت{% endblock %}
 {% block page_title %}روش‌های ارسال{% endblock %}
 {% block page_sub %}روش‌های ارسال و تحویلِ حضوریِ این فروشگاه{% endblock %}
@@ -13,7 +14,7 @@
     <tbody>
     {% for method in methods %}
     <tr>
-      <td><b>{{ method.name }}</b></td>
+      <td><span style="display:inline-flex;align-items:center;gap:8px">{% provider_logo "shipping" method.slug %}<b>{{ method.name }}</b></span></td>
       <td>{{ method.zone.name|default:"سراسری" }}</td>
       <td>{{ method.get_method_type_display }}</td>
       <td>{{ method.cost }}</td>

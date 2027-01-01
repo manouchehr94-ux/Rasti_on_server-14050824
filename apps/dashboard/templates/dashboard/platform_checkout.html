@@ -1,5 +1,5 @@
 {% extends "dashboard/base_admin.html" %}
-{% load premium_icons %}
+{% load premium_icons provider_logos %}
 
 {% load persian %}
 {% block title %}تسویه و پرداخت | پنل مدیریت{% endblock %}
@@ -110,6 +110,7 @@
             {% for m in methods %}
             <label class="pco-method">
               <input type="radio" name="method" value="{{ m.code }}" {% if m.code == default_method %}checked{% endif %} required>
+              {% provider_logo "payment" m.code %}
               <span><b>{{ m.label }}{% if m.is_default %} <span class="badge b-green" style="font-size:10.5px">پیشنهادی</span>{% endif %}{% if m.pilot %} <span class="badge b-amber" style="font-size:10.5px">آزمایشی</span>{% endif %}</b>
                 <small>{{ m.description }}</small></span>
             </label>

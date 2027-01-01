@@ -240,6 +240,15 @@ class MethodVisibilityTests(CheckoutBase):
 
 
 class PageContentTests(CheckoutBase):
+    def test_platform_purchase_displays_logo_only_for_offered_online_provider(self):
+        ready_platform_zibal(self)
+        enable_platform_card(self)
+        for kind in KINDS:
+            response = self.page(kind)
+            self.assertContains(response, 'data-provider-brand="zibal"')
+            self.assertNotContains(response, 'data-provider-brand="platform_card"')
+            self.assertNotContains(response, 'data-provider-brand="mellat"')
+
     def test_the_portal_handoff_path_equals_the_dashboard_route(self):
         for kind in (SUB, SMS):
             self.assertEqual(pcs.checkout_path(kind, 17), reverse("dashboard:platform-checkout", args=[kind, 17]))
