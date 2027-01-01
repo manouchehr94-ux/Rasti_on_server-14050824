@@ -25,6 +25,7 @@ class StoreMediaPathTests(SimpleTestCase):
 
     def test_every_store_owned_file_field_has_an_explicit_policy(self):
         count = 0
+        popup_fields = set()
         for model in apps.get_models():
             if model._meta.app_label not in {"catalog", "content", "core", "blog", "billing"}:
                 continue
@@ -42,8 +43,18 @@ class StoreMediaPathTests(SimpleTestCase):
                     self.assertTrue(name.startswith(f"stores/{self.store.public_id.hex}/"), name)
                     self.assertLessEqual(len(name), field.max_length)
                     self.assertNotIn("same-client-name", name)
+                    if model._meta.label == "content.StorefrontPopup":
+                        popup_fields.add(field.name)
+                        self.assertEqual(field.upload_to, StoreMediaPath("popup"))
+                        self.assertTrue(name.startswith(f"stores/{self.store.public_id.hex}/popup/"))
+                        other = Store(pk=12, public_id=uuid4(), slug="other")
+                        other_name = field.generate_filename(model(store=other), "same-client-name.jpeg")
+                        self.assertTrue(other_name.startswith(f"stores/{other.public_id.hex}/popup/"))
+                        with self.assertRaises(ValidationError):
+                            field.generate_filename(model(), "same-client-name.jpeg")
                     count += 1
-        self.assertEqual(count, 23)  # 19 public image fields + 4 private file fields
+        self.assertEqual(popup_fields, {"image", "mobile_image"})
+        self.assertEqual(count, 25)  # 21 public image fields (including 2 popup) + 4 private file fields
 
     def test_same_filename_for_different_stores_never_shares_a_directory(self):
         policy = StoreMediaPath("shop/branding")
