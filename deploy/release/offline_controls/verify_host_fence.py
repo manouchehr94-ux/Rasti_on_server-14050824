@@ -248,6 +248,8 @@ class Observer:
         if proof.get("historical_carry_forward") or inv.get("historical_payment_policy"):
             require(bool(proof.get("historical_carry_forward")), "historical payment entries absent")
             require(historical_scope_ok(inv, proof), "historical payment carry-forward not independently reviewed")
+            if inv.get("historical_payment_policy") == REVIEW_CONTENT_POLICY:
+                require(review_content_export_ok(inv), "reviewed content application export differs")
         state = self.payment_state()
         require(payment_snapshot_ok(state, proof), "unresolved or changed payment snapshot")
         return proof.get("historical_carry_forward", [])
@@ -312,19 +314,99 @@ def fenced_response(raw, run):
     return bool(lines and re.match(r"HTTP/\S+ 503(?: |$)", lines[0]) and markers == [run])
 
 
+# Second scope: this exact previously reviewed Q9+popup application export.
+# Never generalize to arbitrary REVIEW migrations, sources or application code.
+# The digest is calculated from the canonical JSON map of ALL app/ production
+# paths and SHA256s in the reviewed V20 export plus V21 tooling-version test
+# assertion (the build exports that test module), not migration names alone.
+REVIEW_CONTENT_POLICY = "carry-forward-paid-invoice-content-review-v1"
+REVIEW_CONTENT_SOURCE = "ddd030bc05768da246ddaa1ca3e67663817a719c"
+REVIEW_CONTENT_APP_SHA256 = "7b0df2cdebbca172383ca4bcad5c1dcea6cbd83ffd5a7d60f48413d98bc0d18c"
+REVIEW_CONTENT_LOCK_SHA256 = "7c34702e9c6a7105fcba5262b47042ec083372c6173c53073fee5f7db26f6959"
+REVIEW_CONTENT_PLAN = (
+    "storefront_builder.0031_live_hero_slide_content_set",
+    "content.0029_live_hero_slide_content_set",
+    "content.0030_backfill_live_hero_slide_content_sets",
+    "content.0031_storefront_popup_campaign",
+)
+
+
+def reviewed_content_manifest_ok(inv, manifest):
+    """Pure authorization predicate for the pinned non-finance export."""
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1:
+        return False
+    if any(manifest.get(key) != inv.get(inv_key) for key, inv_key in (
+        ("sha", "target"), ("from_sha", "source"),
+        ("tree_sha", "tree_sha"), ("lock_sha256", "lock_sha256"),
+    )):
+        return False
+    report = manifest.get("migration_report")
+    files = manifest.get("files")
+    if (not isinstance(report, dict) or report.get("level") != "REVIEW"
+            or not isinstance(files, dict) or not files):
+        return False
+    app = {k: v for k, v in files.items() if isinstance(k, str) and k.startswith("app/")}
+    if not app or any(not isinstance(v, str) or not HEX64.fullmatch(v) for v in app.values()):
+        return False
+    return digest(json.dumps(app, sort_keys=True, separators=(",", ":")).encode()) == REVIEW_CONTENT_APP_SHA256
+
+
+def review_content_export_ok(inv):
+    """Recheck exact staged/current bytes at preflight and every payment fence.
+
+    Never execute code from the application export. The existing trusted
+    engine's manifest verifier also rejects omitted/extra files and symlinks.
+    """
+    release = BASE / "releases" / inv["release"]
+    if release.resolve(strict=True) != release or not release.is_dir():
+        return False
+    manifest_path = release / "release-manifest.json"
+    meta_path = release / "release.json"
+    if any(p.is_symlink() or not p.is_file() or p.stat().st_size > 2 * 1024 * 1024
+           for p in (manifest_path, meta_path)):
+        return False
+    raw = manifest_path.read_bytes()
+    if digest(raw) != inv.get("manifest_sha256"):
+        return False
+    manifest = json.loads(raw)
+    meta = json.loads(meta_path.read_bytes())
+    if not reviewed_content_manifest_ok(inv, manifest) or not isinstance(meta, dict):
+        return False
+    if any(meta.get(k) != v for k, v in {
+        "sha": inv["target"], "from_sha": inv["source"], "tree_sha": inv["tree_sha"],
+        "lock_sha256": inv["lock_sha256"], "artifact_sha256": inv["artifact_sha256"],
+        "manifest_sha256": inv["manifest_sha256"],
+    }.items()):
+        return False
+    trusted(LIB, directory=True)
+    trusted(LIB / "rastisi_release.py")
+    sys.path.insert(0, str(LIB))
+    import rastisi_release as release_engine
+    return not release_engine.verify_active_release_manifest(
+        release, meta, expected_manifest_sha256=inv["manifest_sha256"])
+
+
 def historical_scope_ok(inv, proof):
-    """Conservative first scope: offline non-finance cart/store migrations only.
+    """Two distinct, narrowly reviewed historical-payment scopes.
 
     App labels alone are NOT evidence of schema isolation. Independent review
-    of the exact migration bodies, callback recovery and residual risk is required.
+    of the exact migrations, callback recovery and residual risk is required.
     """
     plan = inv.get("migrations")
     ref = proof.get("recovery_plan_ref")
     refs = proof.get("references", [])
-    return (inv.get("migration_level") == "DESTRUCTIVE"
-            and inv.get("historical_payment_policy") == "carry-forward-paid-invoice-v1"
-            and isinstance(plan, list) and bool(plan)
-            and all(isinstance(p, str) and re.fullmatch(r"(cart|stores)\.[a-z0-9_]+", p) for p in plan)
+    legacy_scope = (inv.get("migration_level") == "DESTRUCTIVE"
+                    and inv.get("historical_payment_policy") == "carry-forward-paid-invoice-v1"
+                    and isinstance(plan, list) and bool(plan)
+                    and all(isinstance(p, str) and re.fullmatch(r"(cart|stores)\.[a-z0-9_]+", p) for p in plan))
+    content_scope = (inv.get("migration_level") == "REVIEW"
+                     and inv.get("historical_payment_policy") == REVIEW_CONTENT_POLICY
+                     and inv.get("source") == REVIEW_CONTENT_SOURCE
+                     and plan == list(REVIEW_CONTENT_PLAN)
+                     and inv.get("lock_sha256") == REVIEW_CONTENT_LOCK_SHA256
+                     and isinstance(inv.get("manifest_sha256"), str)
+                     and HEX64.fullmatch(inv["manifest_sha256"]) is not None)
+    return ((legacy_scope or content_scope)
             and proof.get("historical_finance_schema_reviewed") is True
             and proof.get("historical_callback_recovery_reviewed") is True
             and proof.get("historical_unresolved_risk_accepted") is True

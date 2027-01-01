@@ -231,7 +231,7 @@ class SuccessfulInstall(HostCase):
         self.assertTrue(cli.is_file())
         self.assertEqual(stat.S_IMODE(cli.stat().st_mode), 0o755)
         self.assertIn("rastisi_ops_cli.py", cli.read_text(encoding="utf-8"))
-        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "20-unified-dual-source-release")
+        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "21-unified-release-review-carry-forward")
         lib = self.host_root / "usr/local/lib/rastisi"
         self.assertEqual(stat.S_IMODE((lib / "verify-offline-fence").stat().st_mode), 0o755)
         self.assertTrue((lib / "offline_controls/verify_host_fence.py").is_file())
