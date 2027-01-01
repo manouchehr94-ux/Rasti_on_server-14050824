@@ -130,22 +130,32 @@ All existing writer fences, final backup/restore, migration and separate
 owner reopening approvals still apply. The normal confirmed-unpaid
 path remains available and fail-closed.
 
-## Exact content REVIEW carry-forward (tooling 21, separate opt-in)
+## Exact combined REVIEW carry-forward (tooling 22, separate opt-in)
 
-`carry-forward-paid-invoice-content-review-v1` is **not** a generic REVIEW
-exception. It is limited to source `ddd030bc05768da246ddaa1ca3e67663817a719c`,
-exact ordered live plan `storefront_builder.0031_live_hero_slide_content_set`,
+`carry-forward-paid-invoice-combined-review-v2` supersedes the earlier content-only
+v1 scope; it is **not** a generic REVIEW exception. Source remains
+`ddd030bc05768da246ddaa1ca3e67663817a719c`, and the ordered live plan remains
+`storefront_builder.0031_live_hero_slide_content_set`,
 `content.0029_live_hero_slide_content_set`,
 `content.0030_backfill_live_hero_slide_content_sets`,
-`content.0031_storefront_popup_campaign`, and the exact V20 production application
-export from merged `eb2d5d69ccb351dc8866f8e34d4edd4ece07f07c`, plus the V21
-tooling-version assertion in `apps/ops_center/tests_integrated_release.py`
-(the production builder includes that test module). Independently reviewed
-future tooling-only changes may have a different Git target SHA but must
-have **identical** pinned application export and dependency lock. The verifier pins
-all 2,599 `app/` file digests as a canonical sorted compact JSON map SHA256
-`7b0df2cdebbca172383ca4bcad5c1dcea6cbd83ffd5a7d60f48413d98bc0d18c`,
-and lock `7c34702e9c6a7105fcba5262b47042ec083372c6173c53073fee5f7db26f6959`.
+`content.0031_storefront_popup_campaign`. The reviewed combined application base
+is merged main `366f705857f031ecf91f0e01ea071b800a8b1830` (PRs 86, 88, 87),
+plus only the V22 tooling-version assertion in the shipped application test module.
+PR 87's financial presentation changes add logos, not payment business logic or
+financial schema changes; its catalogue and shipping-form changes add no migration.
+The exact base package (run 53176236505) passed all 22 jobs including finance,
+security, migration and release rehearsal. Its 2,616-file export digest
+`b0e7e9555ffe684de5522acc0d4d28c4c5c1dc2835f6e0930b0639d809e1a7ac`
+was matched against the Git tree and the owner-provided verified package.
+The only dependency-lock difference from the previous package is pycparser
+3.12 to 3.13; the new tested lock is pinned at
+`fbf219a7b9b5e91b3bbc81b74c04f7b666ad2fc5f0318015fe5d7efee5301104`.
+The verifier pins the entire final 2,616-file canonical app map SHA256
+`97b656ab734ee34f4efdb21e5b41fbaccfa9ebd8c673327a329cba692ebf9138`.
+Old content-v1 scope, old lock, or any other app map must fail closed. A further
+dependency or application change requires fresh review; no dynamic wildcard
+or automatic acceptance is introduced.
+
 It validates the independently reviewed inventory manifest SHA256, target/source,
 artifact, tree and lock identity, and uses the existing manifest integrity
 verifier to reject changed, extra, missing or symlinked application files at

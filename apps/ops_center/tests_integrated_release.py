@@ -821,7 +821,7 @@ class IntegratedWebReleaseTests(TestCase):
         """T22: Installed host TOOLING_VERSION is surfaced accurately."""
         ver = engine.read_installed_tooling_version()
         self.assertTrue(len(ver) > 0)
-        self.assertEqual(ver, "21-unified-release-review-carry-forward")
+        self.assertEqual(ver, "22-unified-combined-review-carry-forward")
 
     @override_settings(RASTISI_GITHUB_DISPATCH_ENABLED="0", RASTISI_GITHUB_DISPATCH_TOKEN="synthetic")
     def test_disabled_flag_never_reads_token_or_posts_queued_request(self):

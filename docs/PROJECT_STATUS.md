@@ -1,5 +1,12 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2027-01-01 — V22 combined REVIEW candidate retarget (draft)
+
+- Combined main `366f705857f031ecf91f0e01ea071b800a8b1830` contains images, popup, V20/V21 release engine and PR #87 logos/brand/shipping improvements. Main CI 53172246733 succeeded (release rehearsal skipped there); exact candidate 53176236505 passed all 22 jobs, including release rehearsal. The verified owner-provided package and independently reconstructed Git tree agree on all 2,616 production app file hashes. The only dependency-lock difference compared to the V20 package is pycparser 3.12 -> 3.13. No new migration, payment business logic or financial schema change in PR #87.
+- V22 replaces only the previous exact content v1 scope with a distinct combined v2 scoped policy. Pin the exact app map `97b656ab734ee34f4efdb21e5b41fbaccfa9ebd8c673327a329cba692ebf9138` including the one V22 version-test assertion and the exact tested dependency lock. Old v1 scope/lock and all other export differences are refused. Existing four migrations, prior source, exact payment snapshots, independent recovery witness, backup/restore, writer fence, approval and online refusal unchanged. No application runtime, migration, payment data or CI policy change in this draft.
+- Production remains previously active source; owner observed healthy local HTTP and restored access after a transient 504 with no activation. No production operation authorized by this PR. Local focused tests, exact-head FULL CI, independent approval, merged main and new exact candidate, fresh host evidence and safe activation are required.
+
+
 ## 2027-01-01 — V21 exact content REVIEW historical carry-forward (candidate)
 
 - Base `eb2d5d69ccb351dc8866f8e34d4edd4ece07f07c`, tree `4f8cc491da937957f9f022aa355535e8e02742a9`; V20 owner-approved PR #86 merged; main CI 53134993860 and offline package CI 53135416170 succeeded. Owner-provided server evidence confirmed V20 tooling installed and V20 application candidate staged, but active application remains the prior source. No maintenance fence or migration initiated by this change.
